@@ -1,0 +1,215 @@
+package http
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"bookkeeper-server/internal/catalog"
+	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/storage"
+)
+
+type stubCatalog struct {
+	book catalog.Book
+	file catalog.BookFile
+}
+
+func (s *stubCatalog) ListBooks(_ context.Context, p catalog.ListBooksParams) (catalog.ListBooksResult, error) {
+	return catalog.ListBooksResult{
+		Items:  []catalog.Book{s.book},
+		Total:  1,
+		Limit:  p.Limit,
+		Offset: p.Offset,
+	}, nil
+}
+
+func (s *stubCatalog) GetBook(_ context.Context, id uuid.UUID) (catalog.Book, error) {
+	if id != s.book.ID {
+		return catalog.Book{}, catalog.ErrNotFound
+	}
+	return s.book, nil
+}
+
+func (s *stubCatalog) UpdateBook(_ context.Context, id uuid.UUID, in catalog.UpdateBookInput) (catalog.Book, error) {
+	if id != s.book.ID {
+		return catalog.Book{}, catalog.ErrNotFound
+	}
+	if in.Title != nil {
+		s.book.Title = *in.Title
+	}
+	return s.book, nil
+}
+
+func (s *stubCatalog) DeleteBook(_ context.Context, id uuid.UUID) error {
+	if id != s.book.ID {
+		return catalog.ErrNotFound
+	}
+	return nil
+}
+
+func (s *stubCatalog) GetBookFile(_ context.Context, bookID, fileID uuid.UUID) (catalog.BookFile, error) {
+	if bookID != s.book.ID || fileID != s.file.ID {
+		return catalog.BookFile{}, catalog.ErrNotFound
+	}
+	return s.file, nil
+}
+
+type stubIngest struct {
+	res ingest.Result
+	err error
+}
+
+func (s *stubIngest) Ingest(_ context.Context, _ string, _ io.Reader) (ingest.Result, error) {
+	return s.res, s.err
+}
+
+func TestBookEndpointsAndRangeStreaming(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	dir := t.TempDir()
+	store, err := storage.NewLocalStore(filepath.Join(dir, "library"), filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyz")
+	sum := sha256.Sum256(payload)
+	hash := hex.EncodeToString(sum[:])
+
+	storageKey, size, err := store.PutOriginal(context.Background(), hash, "epub", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("PutOriginal() error = %v", err)
+	}
+
+	bookID := uuid.New()
+	fileID := uuid.New()
+	bookFile := catalog.BookFile{
+		ID:               fileID,
+		BookID:           bookID,
+		SHA256:           hash,
+		Format:           "epub",
+		MimeType:         "application/epub+zip",
+		SizeBytes:        size,
+		OriginalFilename: "sample.epub",
+		StorageKey:       storageKey,
+		CreatedAt:        time.Now().UTC(),
+	}
+	book := catalog.Book{
+		ID:        bookID,
+		Title:     "Sample Book",
+		SortTitle: "Sample Book",
+		Authors:   []catalog.Author{},
+		Tags:      []string{},
+		Files:     []catalog.BookFile{bookFile},
+	}
+
+	cat := &stubCatalog{book: book, file: bookFile}
+	ing := &stubIngest{res: ingest.Result{Book: book, File: bookFile, Duplicate: false}}
+
+	r := NewRouter(Dependencies{
+		Logger:  discardLogger(),
+		Catalog: cat,
+		Ingest:  ing,
+		Store:   store,
+	})
+
+	t.Run("GET /api/v1/books", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/books?limit=10&offset=0", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		var out catalog.ListBooksResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if out.Total != 1 || len(out.Items) != 1 {
+			t.Errorf("got total=%d items=%d, want 1/1", out.Total, len(out.Items))
+		}
+	})
+
+	t.Run("POST /api/v1/books upload", func(t *testing.T) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		part, err := mw.CreateFormFile("file", "sample.epub")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = part.Write(payload)
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+	})
+
+	t.Run("GET /api/v1/books/:id/files/:fileId supports Range and ETag", func(t *testing.T) {
+		url := "/api/v1/books/" + bookID.String() + "/files/" + fileID.String()
+
+		// Partial range request
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Range", "bytes=0-9")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusPartialContent {
+			t.Fatalf("Range status = %d, want %d", rec.Code, http.StatusPartialContent)
+		}
+		if rec.Body.String() != "0123456789" {
+			t.Errorf("Range body = %q, want %q", rec.Body.String(), "0123456789")
+		}
+		etag := rec.Header().Get("ETag")
+		if etag != `"`+hash+`"` {
+			t.Errorf("ETag = %q, want %q", etag, `"`+hash+`"`)
+		}
+
+		// Conditional If-None-Match request
+		req2 := httptest.NewRequest(http.MethodGet, url, nil)
+		req2.Header.Set("If-None-Match", etag)
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+
+		if rec2.Code != http.StatusNotModified {
+			t.Fatalf("If-None-Match status = %d, want %d", rec2.Code, http.StatusNotModified)
+		}
+	})
+
+	t.Run("PATCH and DELETE /api/v1/books/:id", func(t *testing.T) {
+		url := "/api/v1/books/" + bookID.String()
+
+		req := httptest.NewRequest(http.MethodPatch, url, bytes.NewBufferString(`{"title":"Updated Title"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PATCH status = %d, want %d", rec.Code, http.StatusOK)
+		}
+
+		delReq := httptest.NewRequest(http.MethodDelete, url, nil)
+		delRec := httptest.NewRecorder()
+		r.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusNoContent {
+			t.Fatalf("DELETE status = %d, want %d", delRec.Code, http.StatusNoContent)
+		}
+	})
+}

@@ -1,0 +1,6 @@
+.env
+/data/
+/bin/
+/bookkeeper-server
+*.test
+coverage.out

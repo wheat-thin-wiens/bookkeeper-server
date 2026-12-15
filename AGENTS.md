@@ -11,6 +11,10 @@ description: backend server for bookkeeper book server
 - `fsnotify` for BookDrop folder watching
 - OpenAPI 3.1 (`api/openapi.yaml`) is the API contract consumed by `bookkeeper-web`
 
+## Target Platforms
+- Arch Linux via `systemd` service
+- Proxmox LXC via `docker compose`
+
 ## Layout
 - `cmd/server/` — entrypoint, config loading, wiring, graceful shutdown
 - `internal/http/` — Gin router, middleware, REST handlers (thin: parse, call service, serialize)

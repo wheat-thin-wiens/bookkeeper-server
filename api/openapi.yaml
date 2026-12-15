@@ -13,4 +13,379 @@ paths:
   /books:
     get:
       operationId: listBooks
+      summary: List books in the catalog
       parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 24
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated list of books
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBooksResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: uploadBook
+      summary: Upload and ingest a book file (EPUB or PDF)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Book ingested and added to catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResult"
+        "200":
+          description: Duplicate file detected by SHA-256; existing book returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getBook
+      summary: Get a single book with authors, tags, and files
+      responses:
+        "200":
+          description: Book details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Book"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      operationId: updateBook
+      summary: Update book metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBookInput"
+      responses:
+        "200":
+          description: Updated book
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Book"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: deleteBook
+      summary: Delete a book record from the catalog
+      responses:
+        "204":
+          description: Book deleted
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}/files/{fileId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: fileId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: downloadBookFile
+      summary: Stream or download an original book file with Range and ETag support
+      responses:
+        "200":
+          description: Full book file bytes
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial content range response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (ETag match)
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}/cover:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getBookCover
+      summary: Fetch the derived cover image for a book
+      responses:
+        "200":
+          description: Cover image bytes
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: Not modified (ETag match)
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: bookkeeper_session
+
+  responses:
+    ErrorResponse:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    Author:
+      type: object
+      required: [id, name, sort_name, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sort_name:
+          type: string
+        role:
+          type: string
+
+    BookFile:
+      type: object
+      required:
+        - id
+        - book_id
+        - sha256
+        - format
+        - mime_type
+        - size_bytes
+        - original_filename
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        book_id:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+        format:
+          type: string
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        original_filename:
+          type: string
+        page_count:
+          type: integer
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    Book:
+      type: object
+      required:
+        - id
+        - title
+        - sort_title
+        - has_cover
+        - authors
+        - tags
+        - files
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        subtitle:
+          type: string
+          nullable: true
+        sort_title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        publisher:
+          type: string
+          nullable: true
+        published_date:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        isbn_10:
+          type: string
+          nullable: true
+        isbn_13:
+          type: string
+          nullable: true
+        has_cover:
+          type: boolean
+        authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/Author"
+        tags:
+          type: array
+          items:
+            type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookFile"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ListBooksResult:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Book"
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    IngestResult:
+      type: object
+      required: [book, file, duplicate]
+      properties:
+        book:
+          $ref: "#/components/schemas/Book"
+        file:
+          $ref: "#/components/schemas/BookFile"
+        duplicate:
+          type: boolean
+
+    UpdateBookInput:
+      type: object
+      properties:
+        title:
+          type: string
+        subtitle:
+          type: string
+          nullable: true
+        sort_title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        publisher:
+          type: string
+          nullable: true
+        published_date:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        isbn_10:
+          type: string
+          nullable: true
+        isbn_13:
+          type: string
+          nullable: true
+        authors:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
