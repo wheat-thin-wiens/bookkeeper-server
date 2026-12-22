@@ -13,10 +13,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"bookkeeper-server/internal/auth"
 	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/config"
 	apphttp "bookkeeper-server/internal/http"
 	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/reading"
 	"bookkeeper-server/internal/storage"
 	"bookkeeper-server/migrations"
 )
@@ -71,15 +73,20 @@ func run() error {
 		return err
 	}
 
+	authSvc := auth.NewService(pool)
 	catalogSvc := catalog.NewService(pool)
 	ingestSvc := ingest.NewService(store, catalogSvc)
+	readingSvc := reading.NewService(pool)
 
 	router := apphttp.NewRouter(apphttp.Dependencies{
-		Logger:  logger,
-		DB:      pool,
-		Catalog: catalogSvc,
-		Ingest:  ingestSvc,
-		Store:   store,
+		Logger:       logger,
+		DB:           pool,
+		Auth:         authSvc,
+		CookieSecure: cfg.CookieSecure,
+		Catalog:      catalogSvc,
+		Ingest:       ingestSvc,
+		Reading:      readingSvc,
+		Store:        store,
 	})
 
 	srv := &http.Server{

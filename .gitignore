@@ -4,3 +4,4 @@
 /bookkeeper-server
 *.test
 coverage.out
+test.sh

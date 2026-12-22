@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Annotation struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	BookID    uuid.UUID
+	Location  string
+	Page      *int32
+	Quote     *string
+	Note      *string
+	Color     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type ApiToken struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Name       string
+	TokenHash  string
+	LastUsedAt *time.Time
+	CreatedAt  time.Time
+}
+
 type Author struct {
 	ID        uuid.UUID
 	Name      string
@@ -61,6 +83,28 @@ type BookTag struct {
 	TagID  uuid.UUID
 }
 
+type Bookmark struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	BookID    uuid.UUID
+	Location  string
+	Page      *int32
+	Label     *string
+	CreatedAt time.Time
+}
+
+type ReadingProgress struct {
+	UserID     uuid.UUID
+	BookID     uuid.UUID
+	Location   string
+	Page       *int32
+	Progress   float32
+	Status     string
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	UpdatedAt  time.Time
+}
+
 type Series struct {
 	ID        uuid.UUID
 	Name      string
@@ -68,8 +112,25 @@ type Series struct {
 	CreatedAt time.Time
 }
 
+type Session struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	TokenHash string
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
 type Tag struct {
 	ID        uuid.UUID
 	Name      string
 	CreatedAt time.Time
+}
+
+type User struct {
+	ID           uuid.UUID
+	Username     string
+	PasswordHash string
+	Role         string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }

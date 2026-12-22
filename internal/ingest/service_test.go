@@ -51,6 +51,7 @@ func (m *memCatalog) CreateBookFromIngest(_ context.Context, in catalog.IngestBo
 		SizeBytes:        in.SizeBytes,
 		OriginalFilename: in.OriginalFilename,
 		StorageKey:       in.StorageKey,
+		PageCount:        in.PageCount,
 	}
 	authors := make([]catalog.Author, 0, len(in.Authors))
 	for _, a := range in.Authors {

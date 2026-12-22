@@ -1,0 +1,364 @@
+//go:build integration
+
+package http_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"bookkeeper-server/internal/auth"
+	"bookkeeper-server/internal/catalog"
+	apphttp "bookkeeper-server/internal/http"
+	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/reading"
+	"bookkeeper-server/internal/storage"
+	"bookkeeper-server/internal/testutil"
+)
+
+func buildSampleEPUB(t *testing.T, coverBytes []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	files := map[string][]byte{
+		"META-INF/container.xml": []byte(`<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`),
+		"OEBPS/content.opf": []byte(`<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>The Dispossessed</dc:title>
+    <dc:creator>Ursula K. Le Guin</dc:creator>
+    <dc:identifier>urn:isbn:978-0-06-105488-4</dc:identifier>
+    <dc:subject>Science Fiction</dc:subject>
+  </metadata>
+  <manifest>
+    <item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>
+  </manifest>
+</package>`),
+		"OEBPS/cover.jpg": coverBytes,
+	}
+
+	for name, data := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func buildSamplePDF(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+
+	offsets := make([]int, 0, 5)
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		_, _ = fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R >>`)
+	writeObj(4, "<< /Length 28 >>\nstream\n0.2 0.4 0.8 rg 20 20 260 360 re f\nendstream")
+	writeObj(5, `<< /Title (Go Systems Programming) /Author (Jane Doe) >>`)
+
+	xrefOffset := buf.Len()
+	_, _ = fmt.Fprintf(&buf, "xref\n0 %d\n", len(offsets)+1)
+	buf.WriteString("0000000000 65535 f \n")
+	for _, off := range offsets {
+		_, _ = fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	_, _ = fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R /Info 5 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefOffset)
+	return buf.Bytes()
+}
+
+func multipartUpload(t *testing.T, filename string, content []byte) (*http.Request, error) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(content); err != nil {
+		return nil, err
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req, nil
+}
+
+func TestEndToEndBooksAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	pool := testutil.NewTestDB(t)
+	dir := t.TempDir()
+	store, err := storage.NewLocalStore(filepath.Join(dir, "library"), filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+
+	authSvc := auth.NewService(pool)
+	catSvc := catalog.NewService(pool)
+	ingSvc := ingest.NewService(store, catSvc)
+	readSvc := reading.NewService(pool)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	router := apphttp.NewRouter(apphttp.Dependencies{
+		Logger:  logger,
+		DB:      pool,
+		Auth:    authSvc,
+		Catalog: catSvc,
+		Ingest:  ingSvc,
+		Reading: readSvc,
+		Store:   store,
+	})
+
+	// 1. /readyz checks live Postgres without requiring auth
+	readyRec := httptest.NewRecorder()
+	router.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if readyRec.Code != http.StatusOK {
+		t.Fatalf("GET /readyz = %d, want 200", readyRec.Code)
+	}
+
+	// 1b. Unauthenticated access to /api/v1/books must be rejected
+	unauthRec := httptest.NewRecorder()
+	router.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/books", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/v1/books = %d, want 401", unauthRec.Code)
+	}
+
+	// 1c. Initial admin setup returns a session cookie
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"testpassword123"}`))
+	setupReq.Header.Set("Content-Type", "application/json")
+	setupRec := httptest.NewRecorder()
+	router.ServeHTTP(setupRec, setupReq)
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/auth/setup = %d, want 201; body=%s", setupRec.Code, setupRec.Body.String())
+	}
+	cookies := setupRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected session cookie from /api/v1/auth/setup")
+	}
+	sessionCookie := cookies[0]
+
+	doAuthed := func(req *http.Request) *httptest.ResponseRecorder {
+		req.AddCookie(sessionCookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 2. Upload EPUB with cover
+	coverBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+	epubBytes := buildSampleEPUB(t, coverBytes)
+
+	uploadReq, err := multipartUpload(t, "dispossessed.epub", epubBytes)
+	if err != nil {
+		t.Fatalf("multipartUpload: %v", err)
+	}
+	uploadRec := doAuthed(uploadReq)
+	if uploadRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/books (epub) = %d, want 201; body=%s", uploadRec.Code, uploadRec.Body.String())
+	}
+
+	var first ingest.Result
+	if err := json.Unmarshal(uploadRec.Body.Bytes(), &first); err != nil {
+		t.Fatalf("unmarshal upload response: %v", err)
+	}
+	if first.Duplicate {
+		t.Fatalf("first upload Duplicate = true, want false")
+	}
+	if first.Book.Title != "The Dispossessed" || !first.Book.HasCover {
+		t.Errorf("unexpected book metadata: %+v", first.Book)
+	}
+
+	// 3. Re-uploading identical bytes deduplicates via Postgres UNIQUE sha256 lookup
+	dupReq, err := multipartUpload(t, "dispossessed-copy.epub", epubBytes)
+	if err != nil {
+		t.Fatalf("multipartUpload(dup): %v", err)
+	}
+	dupRec := doAuthed(dupReq)
+	if dupRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/books (dup) = %d, want 200; body=%s", dupRec.Code, dupRec.Body.String())
+	}
+	var dup ingest.Result
+	if err := json.Unmarshal(dupRec.Body.Bytes(), &dup); err != nil {
+		t.Fatalf("unmarshal dup response: %v", err)
+	}
+	if !dup.Duplicate || dup.Book.ID != first.Book.ID {
+		t.Errorf("duplicate response = %+v, want Duplicate=true Book.ID=%v", dup, first.Book.ID)
+	}
+
+	// 4. Upload a valid PDF and verify metadata, page_count, and rendered cover
+	pdfBytes := buildSamplePDF(t)
+	pdfReq, err := multipartUpload(t, "go_systems.pdf", pdfBytes)
+	if err != nil {
+		t.Fatalf("multipartUpload(pdf): %v", err)
+	}
+	pdfRec := doAuthed(pdfReq)
+	if pdfRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/books (pdf) = %d, want 201; body=%s", pdfRec.Code, pdfRec.Body.String())
+	}
+	var pdfRes ingest.Result
+	if err := json.Unmarshal(pdfRec.Body.Bytes(), &pdfRes); err != nil {
+		t.Fatalf("unmarshal pdf response: %v", err)
+	}
+	if pdfRes.Book.Title != "Go Systems Programming" {
+		t.Errorf("PDF title = %q, want %q", pdfRes.Book.Title, "Go Systems Programming")
+	}
+	if pdfRes.File.PageCount == nil || *pdfRes.File.PageCount != 1 {
+		t.Errorf("PDF page_count = %v, want 1", pdfRes.File.PageCount)
+	}
+	if _, err := exec.LookPath("pdftoppm"); err == nil {
+		if !pdfRes.Book.HasCover {
+			t.Errorf("PDF HasCover = false, want true")
+		}
+		pdfCoverRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books/"+pdfRes.Book.ID.String()+"/cover", nil))
+		if pdfCoverRec.Code != http.StatusOK {
+			t.Fatalf("GET PDF cover = %d, want 200", pdfCoverRec.Code)
+		}
+		if b := pdfCoverRec.Body.Bytes(); len(b) < 2 || b[0] != 0xff || b[1] != 0xd8 {
+			t.Errorf("PDF cover is not a valid JPEG")
+		}
+	}
+
+	// 5. List books returns both (also verify Bearer API token auth)
+	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", bytes.NewBufferString(`{"name":"integration-test"}`))
+	tokReq.Header.Set("Content-Type", "application/json")
+	tokRec := doAuthed(tokReq)
+	if tokRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/auth/tokens = %d, want 201", tokRec.Code)
+	}
+	var createdTok auth.CreatedAPIToken
+	if err := json.Unmarshal(tokRec.Body.Bytes(), &createdTok); err != nil {
+		t.Fatalf("unmarshal token: %v", err)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/books", nil)
+	listReq.Header.Set("Authorization", "Bearer "+createdTok.Token)
+	listRec := httptest.NewRecorder()
+	router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/books (bearer) = %d, want 200", listRec.Code)
+	}
+	var listRes catalog.ListBooksResult
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listRes); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if listRes.Total != 2 || len(listRes.Items) != 2 {
+		t.Errorf("list total=%d items=%d, want 2/2", listRes.Total, len(listRes.Items))
+	}
+
+	// 6. Stream PDF with Range and ETag
+	fileURL := "/api/v1/books/" + pdfRes.Book.ID.String() + "/files/" + pdfRes.File.ID.String()
+	rangeReq := httptest.NewRequest(http.MethodGet, fileURL, nil)
+	rangeReq.Header.Set("Range", "bytes=0-7")
+	rangeRec := doAuthed(rangeReq)
+	if rangeRec.Code != http.StatusPartialContent {
+		t.Fatalf("Range GET %s = %d, want 206", fileURL, rangeRec.Code)
+	}
+	if rangeRec.Body.String() != "%PDF-1.4" {
+		t.Errorf("Range body = %q, want %q", rangeRec.Body.String(), "%PDF-1.4")
+	}
+
+	etag := rangeRec.Header().Get("ETag")
+	condReq := httptest.NewRequest(http.MethodGet, fileURL, nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := doAuthed(condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match GET %s = %d, want 304", fileURL, condRec.Code)
+	}
+
+	// 7. Fetch extracted EPUB cover
+	coverURL := "/api/v1/books/" + first.Book.ID.String() + "/cover"
+	coverRec := doAuthed(httptest.NewRequest(http.MethodGet, coverURL, nil))
+	if coverRec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", coverURL, coverRec.Code)
+	}
+	if !bytes.Equal(coverRec.Body.Bytes(), coverBytes) {
+		t.Errorf("cover bytes mismatch")
+	}
+
+	// 8. PATCH book metadata
+	bookURL := "/api/v1/books/" + pdfRes.Book.ID.String()
+	patchReq := httptest.NewRequest(http.MethodPatch, bookURL, bytes.NewBufferString(`{"title":"Go Systems Programming (2nd Ed)","tags":["golang","systems"]}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchRec := doAuthed(patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH %s = %d, want 200; body=%s", bookURL, patchRec.Code, patchRec.Body.String())
+	}
+
+	// 8b. Reading progress, bookmarks, and annotations
+	progReq := httptest.NewRequest(http.MethodPut, bookURL+"/progress", bytes.NewBufferString(`{"page":1,"progress":0.5}`))
+	progReq.Header.Set("Content-Type", "application/json")
+	progRec := doAuthed(progReq)
+	if progRec.Code != http.StatusOK {
+		t.Fatalf("PUT %s/progress = %d, want 200; body=%s", bookURL, progRec.Code, progRec.Body.String())
+	}
+	getProgRec := doAuthed(httptest.NewRequest(http.MethodGet, bookURL+"/progress", nil))
+	if getProgRec.Code != http.StatusOK {
+		t.Fatalf("GET %s/progress = %d, want 200", bookURL, getProgRec.Code)
+	}
+
+	bmReq := httptest.NewRequest(http.MethodPost, bookURL+"/bookmarks", bytes.NewBufferString(`{"page":1,"label":"Chapter 1"}`))
+	bmReq.Header.Set("Content-Type", "application/json")
+	bmRec := doAuthed(bmReq)
+	if bmRec.Code != http.StatusCreated {
+		t.Fatalf("POST %s/bookmarks = %d, want 201; body=%s", bookURL, bmRec.Code, bmRec.Body.String())
+	}
+
+	annReq := httptest.NewRequest(http.MethodPost, bookURL+"/annotations", bytes.NewBufferString(`{"page":1,"note":"Key concept"}`))
+	annReq.Header.Set("Content-Type", "application/json")
+	annRec := doAuthed(annReq)
+	if annRec.Code != http.StatusCreated {
+		t.Fatalf("POST %s/annotations = %d, want 201; body=%s", bookURL, annRec.Code, annRec.Body.String())
+	}
+
+	// 9. DELETE book removes catalog record while leaving immutable original intact on disk
+	delRec := doAuthed(httptest.NewRequest(http.MethodDelete, bookURL, nil))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE %s = %d, want 204", bookURL, delRec.Code)
+	}
+
+	getAfterDel := doAuthed(httptest.NewRequest(http.MethodGet, bookURL, nil))
+	if getAfterDel.Code != http.StatusNotFound {
+		t.Fatalf("GET after DELETE = %d, want 404", getAfterDel.Code)
+	}
+
+	origKey := pdfRes.File.SHA256[:2] + "/" + pdfRes.File.SHA256 + ".pdf"
+	origFile, err := store.OpenOriginal(context.Background(), origKey)
+	if err != nil {
+		t.Fatalf("expected immutable original to remain in storage after catalog delete: %v", err)
+	}
+	_ = origFile.Close()
+}

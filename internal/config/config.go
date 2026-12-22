@@ -11,25 +11,27 @@ import (
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Addr        string
-	DatabaseURL string
-	LibraryDir  string
-	DerivedDir  string
-	BookDropDir string
-	LogLevel    slog.Level
-	AutoMigrate bool
+	Addr         string
+	DatabaseURL  string
+	LibraryDir   string
+	DerivedDir   string
+	BookDropDir  string
+	LogLevel     slog.Level
+	AutoMigrate  bool
+	CookieSecure bool
 }
 
 // Load reads configuration from environment variables and validates required values.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:        envOrDefault("BOOKKEEPER_ADDR", ":8080"),
-		DatabaseURL: strings.TrimSpace(os.Getenv("BOOKKEEPER_DATABASE_URL")),
-		LibraryDir:  envOrDefault("BOOKKEEPER_LIBRARY_DIR", "./data/library"),
-		DerivedDir:  envOrDefault("BOOKKEEPER_DERIVED_DIR", "./data/derived"),
-		BookDropDir: envOrDefault("BOOKKEEPER_BOOKDROP_DIR", "./data/bookdrop"),
-		LogLevel:    slog.LevelInfo,
-		AutoMigrate: true,
+		Addr:         envOrDefault("BOOKKEEPER_ADDR", ":8080"),
+		DatabaseURL:  strings.TrimSpace(os.Getenv("BOOKKEEPER_DATABASE_URL")),
+		LibraryDir:   envOrDefault("BOOKKEEPER_LIBRARY_DIR", "./data/library"),
+		DerivedDir:   envOrDefault("BOOKKEEPER_DERIVED_DIR", "./data/derived"),
+		BookDropDir:  envOrDefault("BOOKKEEPER_BOOKDROP_DIR", "./data/bookdrop"),
+		LogLevel:     slog.LevelInfo,
+		AutoMigrate:  true,
+		CookieSecure: false,
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -50,6 +52,14 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("invalid BOOKKEEPER_AUTO_MIGRATE %q: %w", rawAutoMigrate, err)
 		}
 		cfg.AutoMigrate = autoMigrate
+	}
+
+	if rawCookieSecure := strings.TrimSpace(os.Getenv("BOOKKEEPER_COOKIE_SECURE")); rawCookieSecure != "" {
+		cookieSecure, err := strconv.ParseBool(rawCookieSecure)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid BOOKKEEPER_COOKIE_SECURE %q: %w", rawCookieSecure, err)
+		}
+		cfg.CookieSecure = cookieSecure
 	}
 
 	return cfg, nil

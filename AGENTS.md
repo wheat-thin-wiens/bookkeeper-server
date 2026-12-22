@@ -48,3 +48,8 @@ description: backend server for bookkeeper book server
 - **Files are served with `Range` and `ETag` support** so in-browser readers and e-readers can stream/cache cleanly.
 
 ## Verification
+
+## Other Rules
+- In this repo there is a file called DEV.md, and it should include the following:
+  - Detailed examples of tests to run, including commands to run tests, sample output and expected output
+  - Instructions on how to spin up test environment, for example BOOKKEEPER_DATABASE_URL=$BOOKKEEPER_DATABASE_URL, docker compose up -d postgres, etc.

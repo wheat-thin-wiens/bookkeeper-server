@@ -18,11 +18,14 @@ type Pinger interface {
 
 // Dependencies holds the collaborators required by the HTTP router.
 type Dependencies struct {
-	Logger  *slog.Logger
-	DB      Pinger
-	Catalog CatalogService
-	Ingest  IngestService
-	Store   storage.Store
+	Logger       *slog.Logger
+	DB           Pinger
+	Auth         AuthService
+	CookieSecure bool
+	Catalog      CatalogService
+	Ingest       IngestService
+	Reading      ReadingService
+	Store        storage.Store
 }
 
 // NewRouter constructs the Gin engine with middleware and top-level routes.
@@ -59,7 +62,15 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	})
 
 	v1 := r.Group("/api/v1")
-	registerBookRoutes(v1, deps)
+
+	protected := v1.Group("")
+	if deps.Auth != nil {
+		protected.Use(requireAuth(deps.Auth))
+	}
+
+	registerAuthRoutes(v1, protected, deps)
+	registerBookRoutes(protected, deps)
+	registerReadingRoutes(protected, deps)
 
 	return r
 }

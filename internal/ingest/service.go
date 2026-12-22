@@ -93,7 +93,7 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 	case "epub":
 		meta = extractEPUBMetadata(tmpPath, filename)
 	case "pdf":
-		meta = extractPDFMetadata(tmpPath, filename)
+		meta = extractPDFMetadata(ctx, tmpPath, filename)
 	default:
 		meta = ExtractedMetadata{Title: fallbackTitleFromFilename(filename)}
 	}

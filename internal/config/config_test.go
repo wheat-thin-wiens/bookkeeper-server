@@ -13,6 +13,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("BOOKKEEPER_BOOKDROP_DIR", "")
 	t.Setenv("BOOKKEEPER_LOG_LEVEL", "")
 	t.Setenv("BOOKKEEPER_AUTO_MIGRATE", "")
+	t.Setenv("BOOKKEEPER_COOKIE_SECURE", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -36,6 +37,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if !cfg.AutoMigrate {
 		t.Errorf("AutoMigrate = false, want true")
+	}
+	if cfg.CookieSecure {
+		t.Errorf("CookieSecure = true, want false")
 	}
 }
 

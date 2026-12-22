@@ -16,19 +16,43 @@ type Querier interface {
 	ClearBookAuthors(ctx context.Context, bookID uuid.UUID) error
 	ClearBookTags(ctx context.Context, bookID uuid.UUID) error
 	CountBooks(ctx context.Context) (int64, error)
+	CountUsers(ctx context.Context) (int64, error)
+	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
+	CreateAnnotation(ctx context.Context, arg CreateAnnotationParams) (Annotation, error)
 	CreateAuthor(ctx context.Context, arg CreateAuthorParams) (Author, error)
 	CreateBook(ctx context.Context, arg CreateBookParams) (Book, error)
 	CreateBookFile(ctx context.Context, arg CreateBookFileParams) (BookFile, error)
+	CreateBookmark(ctx context.Context, arg CreateBookmarkParams) (Bookmark, error)
+	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
+	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) (int64, error)
+	DeleteAnnotation(ctx context.Context, arg DeleteAnnotationParams) (int64, error)
 	DeleteBook(ctx context.Context, id uuid.UUID) (int64, error)
+	DeleteBookmark(ctx context.Context, arg DeleteBookmarkParams) (int64, error)
+	DeleteExpiredSessions(ctx context.Context) error
+	DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error
 	FindAuthorByName(ctx context.Context, lower string) (Author, error)
+	GetAPITokenWithUserByHash(ctx context.Context, tokenHash string) (GetAPITokenWithUserByHashRow, error)
+	GetAnnotation(ctx context.Context, arg GetAnnotationParams) (Annotation, error)
 	GetBookByID(ctx context.Context, id uuid.UUID) (Book, error)
 	GetBookFileByID(ctx context.Context, arg GetBookFileByIDParams) (BookFile, error)
 	GetBookFileBySHA256(ctx context.Context, sha256 string) (BookFile, error)
+	GetReadingProgress(ctx context.Context, arg GetReadingProgressParams) (ReadingProgress, error)
+	GetSessionWithUserByTokenHash(ctx context.Context, tokenHash string) (GetSessionWithUserByTokenHashRow, error)
+	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
+	GetUserByUsername(ctx context.Context, lower string) (User, error)
+	ListAnnotations(ctx context.Context, arg ListAnnotationsParams) ([]Annotation, error)
 	ListBookAuthors(ctx context.Context, bookID uuid.UUID) ([]ListBookAuthorsRow, error)
 	ListBookFiles(ctx context.Context, bookID uuid.UUID) ([]BookFile, error)
 	ListBookTags(ctx context.Context, bookID uuid.UUID) ([]string, error)
+	ListBookmarks(ctx context.Context, arg ListBookmarksParams) ([]Bookmark, error)
 	ListBooks(ctx context.Context, arg ListBooksParams) ([]Book, error)
+	ListUserAPITokens(ctx context.Context, userID uuid.UUID) ([]ListUserAPITokensRow, error)
+	ListUserReadingProgress(ctx context.Context, arg ListUserReadingProgressParams) ([]ReadingProgress, error)
+	TouchAPIToken(ctx context.Context, id uuid.UUID) error
+	UpdateAnnotation(ctx context.Context, arg UpdateAnnotationParams) (Annotation, error)
 	UpdateBook(ctx context.Context, arg UpdateBookParams) (Book, error)
+	UpsertReadingProgress(ctx context.Context, arg UpsertReadingProgressParams) (ReadingProgress, error)
 	UpsertTag(ctx context.Context, name string) (Tag, error)
 }
 
