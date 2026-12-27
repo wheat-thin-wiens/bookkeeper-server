@@ -24,6 +24,7 @@ import (
 	apphttp "bookkeeper-server/internal/http"
 	"bookkeeper-server/internal/ingest"
 	"bookkeeper-server/internal/reading"
+	"bookkeeper-server/internal/search"
 	"bookkeeper-server/internal/storage"
 	"bookkeeper-server/internal/testutil"
 )
@@ -131,6 +132,7 @@ func TestEndToEndBooksAPI(t *testing.T) {
 	catSvc := catalog.NewService(pool)
 	ingSvc := ingest.NewService(store, catSvc)
 	readSvc := reading.NewService(pool)
+	searchSvc := search.NewService(pool, catSvc)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	router := apphttp.NewRouter(apphttp.Dependencies{
@@ -140,6 +142,7 @@ func TestEndToEndBooksAPI(t *testing.T) {
 		Catalog: catSvc,
 		Ingest:  ingSvc,
 		Reading: readSvc,
+		Search:  searchSvc,
 		Store:   store,
 	})
 
@@ -299,7 +302,7 @@ func TestEndToEndBooksAPI(t *testing.T) {
 		t.Fatalf("If-None-Match GET %s = %d, want 304", fileURL, condRec.Code)
 	}
 
-	// 7. Fetch extracted EPUB cover
+	// 7. Fetch extracted EPUB cover, then replace it via PUT /api/v1/books/:id/cover
 	coverURL := "/api/v1/books/" + first.Book.ID.String() + "/cover"
 	coverRec := doAuthed(httptest.NewRequest(http.MethodGet, coverURL, nil))
 	if coverRec.Code != http.StatusOK {
@@ -307,6 +310,26 @@ func TestEndToEndBooksAPI(t *testing.T) {
 	}
 	if !bytes.Equal(coverRec.Body.Bytes(), coverBytes) {
 		t.Errorf("cover bytes mismatch")
+	}
+
+	newPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	var coverBody bytes.Buffer
+	cmw := multipart.NewWriter(&coverBody)
+	cpart, err := cmw.CreateFormFile("file", "custom.png")
+	if err != nil {
+		t.Fatalf("CreateFormFile(cover): %v", err)
+	}
+	_, _ = cpart.Write(newPNG)
+	_ = cmw.Close()
+	putCoverReq := httptest.NewRequest(http.MethodPut, coverURL, &coverBody)
+	putCoverReq.Header.Set("Content-Type", cmw.FormDataContentType())
+	putCoverRec := doAuthed(putCoverReq)
+	if putCoverRec.Code != http.StatusOK {
+		t.Fatalf("PUT %s = %d, want 200; body=%s", coverURL, putCoverRec.Code, putCoverRec.Body.String())
+	}
+	replacedCoverRec := doAuthed(httptest.NewRequest(http.MethodGet, coverURL, nil))
+	if replacedCoverRec.Code != http.StatusOK || !bytes.Equal(replacedCoverRec.Body.Bytes(), newPNG) {
+		t.Errorf("GET replaced cover = (%d, %x), want (200, %x)", replacedCoverRec.Code, replacedCoverRec.Body.Bytes(), newPNG)
 	}
 
 	// 8. PATCH book metadata
@@ -342,6 +365,69 @@ func TestEndToEndBooksAPI(t *testing.T) {
 	annRec := doAuthed(annReq)
 	if annRec.Code != http.StatusCreated {
 		t.Fatalf("POST %s/annotations = %d, want 201; body=%s", bookURL, annRec.Code, annRec.Body.String())
+	}
+
+	// 8c. Full-text search matches updated tags/title
+	searchRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/search?q=golang", nil))
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/search?q=golang = %d, want 200; body=%s", searchRec.Code, searchRec.Body.String())
+	}
+	var searchRes search.Result
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &searchRes); err != nil {
+		t.Fatalf("unmarshal search result: %v", err)
+	}
+	if searchRes.Total != 1 || len(searchRes.Items) != 1 || searchRes.Items[0].Book.ID != pdfRes.Book.ID {
+		t.Errorf("search result = %+v, want pdf book", searchRes)
+	}
+
+	// 8d. Series & Shelves endpoints
+	serReq := httptest.NewRequest(http.MethodPost, "/api/v1/series", bytes.NewBufferString(`{"name":"Systems Series"}`))
+	serReq.Header.Set("Content-Type", "application/json")
+	serRec := doAuthed(serReq)
+	if serRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/series = %d, want 201; body=%s", serRec.Code, serRec.Body.String())
+	}
+
+	shelfReq := httptest.NewRequest(http.MethodPost, "/api/v1/shelves", bytes.NewBufferString(`{"name":"Work Reference"}`))
+	shelfReq.Header.Set("Content-Type", "application/json")
+	shelfRec := doAuthed(shelfReq)
+	if shelfRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/shelves = %d, want 201; body=%s", shelfRec.Code, shelfRec.Body.String())
+	}
+	var createdShelf catalog.Shelf
+	if err := json.Unmarshal(shelfRec.Body.Bytes(), &createdShelf); err != nil {
+		t.Fatalf("unmarshal shelf: %v", err)
+	}
+	addRec := doAuthed(httptest.NewRequest(http.MethodPut, "/api/v1/shelves/"+createdShelf.ID.String()+"/books/"+pdfRes.Book.ID.String(), nil))
+	if addRec.Code != http.StatusNoContent {
+		t.Fatalf("PUT /api/v1/shelves/:id/books/:bookId = %d, want 204", addRec.Code)
+	}
+
+	authorsRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/authors", nil))
+	if authorsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/authors = %d, want 200", authorsRec.Code)
+	}
+	tagsRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/tags", nil))
+	if tagsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/tags = %d, want 200", tagsRec.Code)
+	}
+
+	// 8e. OPDS 1.2 feeds (Basic auth challenge on 401, Atom XML feeds with acquisition links)
+	opdsUnauth := httptest.NewRecorder()
+	router.ServeHTTP(opdsUnauth, httptest.NewRequest(http.MethodGet, "/opds", nil))
+	if opdsUnauth.Code != http.StatusUnauthorized || opdsUnauth.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("unauthenticated GET /opds = (%d, %q), want (401, Basic realm)", opdsUnauth.Code, opdsUnauth.Header().Get("WWW-Authenticate"))
+	}
+
+	opdsReq := httptest.NewRequest(http.MethodGet, "/opds/books", nil)
+	opdsReq.SetBasicAuth("admin", createdTok.Token)
+	opdsRec := httptest.NewRecorder()
+	router.ServeHTTP(opdsRec, opdsReq)
+	if opdsRec.Code != http.StatusOK {
+		t.Fatalf("GET /opds/books = %d, want 200", opdsRec.Code)
+	}
+	if !bytes.Contains(opdsRec.Body.Bytes(), []byte(`rel="http://opds-spec.org/acquisition"`)) {
+		t.Errorf("OPDS /opds/books missing acquisition link: %s", opdsRec.Body.String())
 	}
 
 	// 9. DELETE book removes catalog record while leaving immutable original intact on disk

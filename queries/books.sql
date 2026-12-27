@@ -41,7 +41,9 @@ SET
     language = $8,
     isbn_10 = $9,
     isbn_13 = $10,
-    cover_path = $11,
+    series_id = $11,
+    series_index = $12,
+    cover_path = $13,
     updated_at = now()
 WHERE id = $1
 RETURNING *;
@@ -49,3 +51,11 @@ RETURNING *;
 -- name: DeleteBook :execrows
 DELETE FROM books
 WHERE id = $1;
+
+-- name: UpdateBookCoverPath :one
+UPDATE books
+SET
+    cover_path = $2,
+    updated_at = now()
+WHERE id = $1
+RETURNING *;

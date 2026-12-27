@@ -65,6 +65,14 @@ func registerAuthRoutes(v1 *gin.RouterGroup, protected *gin.RouterGroup, deps De
 }
 
 func requireAuth(authSvc AuthService) gin.HandlerFunc {
+	return authMiddleware(authSvc, false)
+}
+
+func requireOPDSAuth(authSvc AuthService) gin.HandlerFunc {
+	return authMiddleware(authSvc, true)
+}
+
+func authMiddleware(authSvc AuthService, basicChallenge bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 
@@ -96,6 +104,9 @@ func requireAuth(authSvc AuthService) gin.HandlerFunc {
 			}
 		}
 
+		if basicChallenge {
+			c.Header("WWW-Authenticate", `Basic realm="Bookkeeper OPDS"`)
+		}
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 	}
 }

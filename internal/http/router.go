@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"bookkeeper-server/internal/opds"
 	"bookkeeper-server/internal/storage"
 )
 
@@ -25,6 +26,8 @@ type Dependencies struct {
 	Catalog      CatalogService
 	Ingest       IngestService
 	Reading      ReadingService
+	Search       SearchService
+	Metadata     MetadataService
 	Store        storage.Store
 }
 
@@ -70,7 +73,22 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	registerAuthRoutes(v1, protected, deps)
 	registerBookRoutes(protected, deps)
+	registerCatalogCollectionRoutes(protected, deps)
 	registerReadingRoutes(protected, deps)
+	registerSearchRoutes(protected, deps)
+	registerMetadataRoutes(protected, deps)
+
+	if opdsCat, ok := deps.Catalog.(opds.CatalogReader); ok && opdsCat != nil {
+		opdsGroup := r.Group("/opds")
+		if deps.Auth != nil {
+			opdsGroup.Use(requireOPDSAuth(deps.Auth))
+		}
+		var opdsSearch opds.Searcher
+		if s, ok := deps.Search.(opds.Searcher); ok {
+			opdsSearch = s
+		}
+		opds.RegisterRoutes(opdsGroup, opdsCat, opdsSearch)
+	}
 
 	return r
 }

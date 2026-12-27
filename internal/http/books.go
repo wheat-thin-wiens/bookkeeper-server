@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +18,7 @@ import (
 
 	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/metadata"
 	"bookkeeper-server/internal/storage"
 )
 
@@ -28,15 +31,27 @@ type CatalogService interface {
 	GetBookFile(ctx context.Context, bookID, fileID uuid.UUID) (catalog.BookFile, error)
 }
 
+// CoverUpdater is optionally implemented by CatalogService to persist updated cover paths.
+type CoverUpdater interface {
+	SetBookCover(ctx context.Context, id uuid.UUID, coverPath string) (catalog.Book, error)
+}
+
+// CoverFetcher is optionally implemented by MetadataService to fetch external cover URLs.
+type CoverFetcher interface {
+	FetchCover(ctx context.Context, rawURL string) ([]byte, string, error)
+}
+
 // IngestService is the narrow interface required by HTTP upload handlers.
 type IngestService interface {
 	Ingest(ctx context.Context, filename string, r io.Reader) (ingest.Result, error)
 }
 
 type bookHandler struct {
-	catalog CatalogService
-	ingest  IngestService
-	store   storage.Store
+	catalog      CatalogService
+	coverUpdater CoverUpdater
+	coverFetcher CoverFetcher
+	ingest       IngestService
+	store        storage.Store
 }
 
 func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
@@ -49,6 +64,12 @@ func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
 		ingest:  deps.Ingest,
 		store:   deps.Store,
 	}
+	if cu, ok := deps.Catalog.(CoverUpdater); ok {
+		h.coverUpdater = cu
+	}
+	if cf, ok := deps.Metadata.(CoverFetcher); ok {
+		h.coverFetcher = cf
+	}
 
 	books := v1.Group("/books")
 	books.GET("", h.listBooks)
@@ -58,6 +79,9 @@ func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
 	books.DELETE("/:id", h.deleteBook)
 	books.GET("/:id/files/:fileId", h.downloadBookFile)
 	books.GET("/:id/cover", h.getBookCover)
+	if h.coverUpdater != nil {
+		books.PUT("/:id/cover", h.setBookCover)
+	}
 }
 
 func (h *bookHandler) listBooks(c *gin.Context) {
@@ -199,7 +223,11 @@ func (h *bookHandler) downloadBookFile(c *gin.Context) {
 	if bookFile.MimeType != "" {
 		c.Header("Content-Type", bookFile.MimeType)
 	}
-	disposition := mime.FormatMediaType("inline", map[string]string{
+	dispType := "inline"
+	if dl := c.Query("download"); dl == "1" || dl == "true" {
+		dispType = "attachment"
+	}
+	disposition := mime.FormatMediaType(dispType, map[string]string{
 		"filename": filepath.Base(bookFile.OriginalFilename),
 	})
 	if disposition != "" {
@@ -244,6 +272,78 @@ func (h *bookHandler) getBookCover(c *gin.Context) {
 	http.ServeContent(c.Writer, c.Request, filepath.Base(*book.CoverPath), modTime, f)
 }
 
+type setCoverURLRequest struct {
+	CoverURL string `json:"cover_url"`
+}
+
+func (h *bookHandler) setBookCover(c *gin.Context) {
+	bookID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+
+	var data []byte
+	var ext string
+
+	if strings.HasPrefix(c.ContentType(), "multipart/form-data") {
+		fh, err := c.FormFile("file")
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "missing multipart form field 'file'")
+			return
+		}
+		f, err := fh.Open()
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "failed to read uploaded cover")
+			return
+		}
+		data, err = io.ReadAll(io.LimitReader(f, metadata.MaxCoverBytes+1))
+		_ = f.Close()
+		if err != nil {
+			writeError(c, http.StatusBadRequest, "failed to read uploaded cover")
+			return
+		}
+		ext, err = metadata.DetectImageExt(data)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else {
+		if h.coverFetcher == nil {
+			writeError(c, http.StatusServiceUnavailable, "remote cover fetching is not configured")
+			return
+		}
+		var req setCoverURLRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			writeError(c, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		data, ext, err = h.coverFetcher.FetchCover(c.Request.Context(), req.CoverURL)
+		if err != nil {
+			if errors.Is(err, metadata.ErrInvalidCoverURL) || errors.Is(err, metadata.ErrInvalidCoverImage) {
+				writeError(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeError(c, http.StatusBadGateway, "failed to fetch cover image")
+			return
+		}
+	}
+
+	coverKey := fmt.Sprintf("covers/%s.%s", bookID.String(), ext)
+	if _, err := h.store.PutDerived(c.Request.Context(), coverKey, bytes.NewReader(data)); err != nil {
+		writeDomainError(c, err)
+		return
+	}
+
+	book, err := h.coverUpdater.SetBookCover(c.Request.Context(), bookID, coverKey)
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, book)
+}
+
 func parseOptionalInt32(raw string) (int32, error) {
 	if raw == "" {
 		return 0, nil
@@ -263,6 +363,8 @@ func writeDomainError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, catalog.ErrNotFound), errors.Is(err, storage.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not found")
+	case errors.Is(err, catalog.ErrConflict):
+		writeError(c, http.StatusConflict, err.Error())
 	case errors.Is(err, catalog.ErrInvalidInput), errors.Is(err, ingest.ErrEmptyFile):
 		writeError(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ingest.ErrUnsupportedFormat):

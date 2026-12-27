@@ -10,7 +10,6 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("BOOKKEEPER_ADDR", "")
 	t.Setenv("BOOKKEEPER_LIBRARY_DIR", "")
 	t.Setenv("BOOKKEEPER_DERIVED_DIR", "")
-	t.Setenv("BOOKKEEPER_BOOKDROP_DIR", "")
 	t.Setenv("BOOKKEEPER_LOG_LEVEL", "")
 	t.Setenv("BOOKKEEPER_AUTO_MIGRATE", "")
 	t.Setenv("BOOKKEEPER_COOKIE_SECURE", "")
@@ -28,9 +27,6 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.DerivedDir != "./data/derived" {
 		t.Errorf("DerivedDir = %q, want %q", cfg.DerivedDir, "./data/derived")
-	}
-	if cfg.BookDropDir != "./data/bookdrop" {
-		t.Errorf("BookDropDir = %q, want %q", cfg.BookDropDir, "./data/bookdrop")
 	}
 	if cfg.LogLevel != slog.LevelInfo {
 		t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, slog.LevelInfo)

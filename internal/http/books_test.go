@@ -192,6 +192,17 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 		if rec2.Code != http.StatusNotModified {
 			t.Fatalf("If-None-Match status = %d, want %d", rec2.Code, http.StatusNotModified)
 		}
+
+		// Explicit ?download=true returns attachment with original human-readable filename
+		dlReq := httptest.NewRequest(http.MethodGet, url+"?download=true", nil)
+		dlRec := httptest.NewRecorder()
+		r.ServeHTTP(dlRec, dlReq)
+		if dlRec.Code != http.StatusOK {
+			t.Fatalf("download status = %d, want 200", dlRec.Code)
+		}
+		if got := dlRec.Header().Get("Content-Disposition"); got != "attachment; filename=sample.epub" {
+			t.Errorf("Content-Disposition = %q, want %q", got, "attachment; filename=sample.epub")
+		}
 	})
 
 	t.Run("PATCH and DELETE /api/v1/books/:id", func(t *testing.T) {

@@ -18,7 +18,10 @@ import (
 	"bookkeeper-server/internal/config"
 	apphttp "bookkeeper-server/internal/http"
 	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/jobs"
+	"bookkeeper-server/internal/metadata"
 	"bookkeeper-server/internal/reading"
+	"bookkeeper-server/internal/search"
 	"bookkeeper-server/internal/storage"
 	"bookkeeper-server/migrations"
 )
@@ -77,6 +80,30 @@ func run() error {
 	catalogSvc := catalog.NewService(pool)
 	ingestSvc := ingest.NewService(store, catalogSvc)
 	readingSvc := reading.NewService(pool)
+	searchSvc := search.NewService(pool, catalogSvc)
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	metadataSvc := metadata.NewService(
+		catalogSvc,
+		metadata.NewOpenLibraryProvider(httpClient, ""),
+		metadata.NewGoogleBooksProvider(httpClient, "", cfg.GoogleBooksAPIKey),
+	)
+
+	worker := jobs.NewWorker(pool, jobs.Options{
+		Logger: logger,
+	})
+	worker.Register(ingest.JobKindIngestFile, ingest.NewIngestFileHandler(ingestSvc, logger))
+
+	watcher, err := ingest.NewWatcher(cfg.LibraryDir, worker, logger)
+	if err != nil {
+		return err
+	}
+
+	go worker.Run(ctx)
+	go func() {
+		if err := watcher.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("library watcher stopped with error", slog.Any("error", err))
+		}
+	}()
 
 	router := apphttp.NewRouter(apphttp.Dependencies{
 		Logger:       logger,
@@ -86,6 +113,8 @@ func run() error {
 		Catalog:      catalogSvc,
 		Ingest:       ingestSvc,
 		Reading:      readingSvc,
+		Search:       searchSvc,
+		Metadata:     metadataSvc,
 		Store:        store,
 	})
 

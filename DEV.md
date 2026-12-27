@@ -108,6 +108,8 @@ go test -v ./...
 - `internal/storage`: immutable content-addressed original path layout (`{sha256[:2]}/{sha256}.{ext}`), non-overwrite guarantee on duplicate hash, derived file overwrite/delete, and path traversal rejection.
 - `internal/catalog`: `SortTitle` (stripping leading `"The "`, `"A "`, `"An "`) and `SortAuthorName`.
 - `internal/ingest`: EPUB OPF metadata & cover extraction, PDF metadata/page-count (`pdfcpu`) & page-1 cover rendering (`pdftoppm`), SHA-256 deduplication, and rejecting unsupported formats or empty files.
+- `internal/metadata`: Open Library & Google Books provider JSON mapping, concurrent aggregation, and graceful partial-failure warnings.
+- `internal/opds`: OPDS 1.2 Atom XML root/navigation/acquisition feeds, pagination links, cover links, and OpenSearch descriptor XML.
 - `internal/http`: `/healthz`, `/readyz` (stubbed DB), `/api/v1/books` list/upload/patch/delete, and `Range` (`206`) / `If-None-Match` (`304`) streaming.
 
 **Sample output:**
@@ -169,8 +171,10 @@ BOOKKEEPER_TEST_DATABASE_URL="postgres://bookkeeper:bookkeeper@localhost:5433/bo
 
 **What is tested (in addition to all unit tests):**
 - `internal/auth` (`TestAuthServiceFlow`): initial admin setup (`SetupAdmin` + `ErrSetupComplete`), session login/logout/verification, case-insensitive username uniqueness, personal API/OPDS token creation/revocation, and Bearer + HTTP Basic authentication.
-- `internal/catalog` (`TestCatalogServiceCRUD`): real Postgres transactions & queries for `CreateBookFromIngest`, `FindFileBySHA256`, `ListBooks` ordering & pagination, `UpdateBook` (replacing authors/tags while preserving `CoverPath`), and `DeleteBook` cascading.
+- `internal/catalog` (`TestCatalogServiceCRUD`, `TestCatalogAuthorsTagsSeriesAndShelves`): real Postgres transactions & queries for books CRUD, authors/tags browsing, series CRUD + `series_index` ordering, and per-user shelves with cross-user isolation.
 - `internal/reading` (`TestReadingServiceAndUserIsolation`): per-user reading progress upsert/listing, bookmarks, annotations CRUD, and cross-user isolation checks.
+- `internal/search` (`TestSearchServiceFTS`): PostgreSQL `tsvector` full-text search across titles, authors, ISBNs, phrases, weighted relevance ranking, and live trigger refresh on metadata edits.
+- `internal/jobs` (`TestWorkerEnqueueDedupeRunAndFail`): Postgres `FOR UPDATE SKIP LOCKED` job claiming, active `dedupe_key` deduplication, retry scheduling, and permanent failure on `max_attempts`.
 - `internal/http` (`TestEndToEndBooksAPI`): full stack with real Postgres, `LocalStore`, `auth.Service`, `catalog.Service`, `ingest.Service`, and Gin router—covering `/readyz`, `401` on unauthenticated `/api/v1/books`, `/api/v1/auth/setup` session cookie, Bearer API token auth, EPUB + PDF upload & cover rendering, SHA-256 duplicate detection (`200` with `duplicate: true`), listing, `Range` (`206`) & `If-None-Match` (`304`) file streaming, `PATCH` metadata edits, and `DELETE`.
 
 **Sample output:**

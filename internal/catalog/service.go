@@ -8,14 +8,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"bookkeeper-server/internal/db"
 )
 
 const (
-	defaultListLimit int32 = 24
-	maxListLimit     int32 = 100
+	defaultListLimit  int32 = 24
+	maxListLimit      int32 = 100
+	pgUniqueViolation       = "23505"
+	pgForeignKeyError       = "23503"
 )
 
 // Service manages books, authors, tags, and book file records.
@@ -222,6 +225,24 @@ func (s *Service) UpdateBook(ctx context.Context, id uuid.UUID, in UpdateBookInp
 		sortTitle = trimmed
 	}
 
+	seriesID := existing.SeriesID
+	seriesIndex := existing.SeriesIndex
+	if in.ClearSeries {
+		seriesID = nil
+		seriesIndex = pgtype.Numeric{}
+	} else {
+		if in.SeriesID != nil {
+			seriesID = in.SeriesID
+		}
+		if in.SeriesIndex != nil {
+			num, err := floatToNumeric(*in.SeriesIndex)
+			if err != nil {
+				return Book{}, fmt.Errorf("%w: invalid series_index", ErrInvalidInput)
+			}
+			seriesIndex = num
+		}
+	}
+
 	updatedRow, err := q.UpdateBook(ctx, db.UpdateBookParams{
 		ID:            id,
 		Title:         title,
@@ -233,10 +254,12 @@ func (s *Service) UpdateBook(ctx context.Context, id uuid.UUID, in UpdateBookInp
 		Language:      coalesceOptional(in.Language, existing.Language),
 		Isbn10:        coalesceOptional(in.ISBN10, existing.Isbn10),
 		Isbn13:        coalesceOptional(in.ISBN13, existing.Isbn13),
+		SeriesID:      seriesID,
+		SeriesIndex:   seriesIndex,
 		CoverPath:     existing.CoverPath,
 	})
 	if err != nil {
-		return Book{}, fmt.Errorf("catalog: update book: %w", err)
+		return Book{}, mapCatalogDBError("update book", err)
 	}
 
 	if in.Authors != nil {
@@ -281,6 +304,26 @@ func (s *Service) DeleteBook(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// SetBookCover updates a book's derived cover_path and returns the hydrated book.
+func (s *Service) SetBookCover(ctx context.Context, id uuid.UUID, coverPath string) (Book, error) {
+	trimmed := strings.TrimSpace(coverPath)
+	if trimmed == "" {
+		return Book{}, fmt.Errorf("%w: cover path is required", ErrInvalidInput)
+	}
+
+	row, err := s.queries.UpdateBookCoverPath(ctx, db.UpdateBookCoverPathParams{
+		ID:        id,
+		CoverPath: &trimmed,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Book{}, ErrNotFound
+		}
+		return Book{}, fmt.Errorf("catalog: update book cover path: %w", err)
+	}
+	return s.hydrateBook(ctx, s.queries, row)
+}
+
 func (s *Service) hydrateBook(ctx context.Context, q *db.Queries, row db.Book) (Book, error) {
 	authorRows, err := q.ListBookAuthors(ctx, row.ID)
 	if err != nil {
@@ -313,6 +356,21 @@ func (s *Service) hydrateBook(ctx context.Context, q *db.Queries, row db.Book) (
 		files = append(files, mapBookFile(f))
 	}
 
+	var seriesSummary *SeriesSummary
+	if row.SeriesID != nil {
+		sRow, err := q.GetSeriesByID(ctx, *row.SeriesID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Book{}, fmt.Errorf("catalog: get book series: %w", err)
+		}
+		if err == nil {
+			seriesSummary = &SeriesSummary{
+				ID:       sRow.ID,
+				Name:     sRow.Name,
+				SortName: sRow.SortName,
+			}
+		}
+	}
+
 	return Book{
 		ID:            row.ID,
 		Title:         row.Title,
@@ -324,6 +382,8 @@ func (s *Service) hydrateBook(ctx context.Context, q *db.Queries, row db.Book) (
 		Language:      row.Language,
 		ISBN10:        row.Isbn10,
 		ISBN13:        row.Isbn13,
+		Series:        seriesSummary,
+		SeriesIndex:   numericToFloatPtr(row.SeriesIndex),
 		HasCover:      row.CoverPath != nil && *row.CoverPath != "",
 		CoverPath:     row.CoverPath,
 		Authors:       authors,

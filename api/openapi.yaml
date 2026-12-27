@@ -306,6 +306,13 @@ paths:
     get:
       operationId: downloadBookFile
       summary: Stream or download an original book file with Range and ETag support
+      parameters:
+        - name: download
+          in: query
+          description: When true or 1, sets Content-Disposition to attachment using the book's original filename
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Full book file bytes
@@ -356,6 +363,43 @@ paths:
         "304":
           description: Not modified (ETag match)
         "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      operationId: setBookCover
+      summary: Set or replace a book's derived cover image via file upload or external cover_url
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+          application/json:
+            schema:
+              type: object
+              required: [cover_url]
+              properties:
+                cover_url:
+                  type: string
+                  format: uri
+      responses:
+        "200":
+          description: Updated book with has_cover=true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Book"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
           $ref: "#/components/responses/ErrorResponse"
 
   /reading/progress:
@@ -607,6 +651,433 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
+  /authors:
+    get:
+      operationId: listAuthors
+      summary: List all authors with book counts
+      responses:
+        "200":
+          description: Author list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuthorSummary"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /authors/{id}/books:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listAuthorBooks
+      summary: List books by a specific author
+      responses:
+        "200":
+          description: Books by author
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Book"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /tags:
+    get:
+      operationId: listTags
+      summary: List all tags with book counts
+      responses:
+        "200":
+          description: Tag list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TagSummary"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /tags/{id}/books:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listTagBooks
+      summary: List books carrying a specific tag
+      responses:
+        "200":
+          description: Books with tag
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Book"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /series:
+    get:
+      operationId: listSeries
+      summary: List all book series with book counts
+      responses:
+        "200":
+          description: Series list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Series"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: createSeries
+      summary: Create a new book series
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSeriesInput"
+      responses:
+        "201":
+          description: Series created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Series"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /series/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getSeries
+      summary: Get a series and its ordered books
+      responses:
+        "200":
+          description: Series detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SeriesDetail"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      operationId: updateSeries
+      summary: Rename a series
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSeriesInput"
+      responses:
+        "200":
+          description: Updated series
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Series"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: deleteSeries
+      summary: Delete a series (books remain in catalog)
+      responses:
+        "204":
+          description: Series deleted
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /shelves:
+    get:
+      operationId: listShelves
+      summary: List current user's shelves
+      responses:
+        "200":
+          description: Shelf list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Shelf"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      operationId: createShelf
+      summary: Create a new shelf for the current user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateShelfInput"
+      responses:
+        "201":
+          description: Shelf created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shelf"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /shelves/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getShelf
+      summary: Get a shelf and its books
+      responses:
+        "200":
+          description: Shelf detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShelfDetail"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      operationId: updateShelf
+      summary: Update a shelf's name or description
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateShelfInput"
+      responses:
+        "200":
+          description: Updated shelf
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shelf"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: deleteShelf
+      summary: Delete a shelf
+      responses:
+        "204":
+          description: Shelf deleted
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /shelves/{id}/books/{bookId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: bookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: addBookToShelf
+      summary: Add a book to a shelf (idempotent)
+      responses:
+        "204":
+          description: Book added to shelf
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: removeBookFromShelf
+      summary: Remove a book from a shelf
+      responses:
+        "204":
+          description: Book removed from shelf
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /search:
+    get:
+      operationId: searchBooks
+      summary: Full-text search across book titles, authors, series, tags, ISBNs, and descriptions
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 24
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Ranked search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /metadata/search:
+    get:
+      operationId: searchExternalMetadata
+      summary: Query external metadata providers (Open Library, Google Books) for read-only suggestions
+      parameters:
+        - name: isbn
+          in: query
+          schema:
+            type: string
+        - name: title
+          in: query
+          schema:
+            type: string
+        - name: author
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 5
+      responses:
+        "200":
+          description: Metadata suggestions (never auto-applied)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetadataSearchResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}/metadata/suggestions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: suggestBookMetadata
+      summary: Fetch external metadata suggestions for an existing book without modifying it
+      responses:
+        "200":
+          description: Metadata suggestions (never auto-applied)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetadataSearchResult"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
 components:
   securitySchemes:
     sessionCookie:
@@ -807,6 +1278,12 @@ components:
         isbn_13:
           type: string
           nullable: true
+        series:
+          $ref: "#/components/schemas/SeriesSummary"
+        series_index:
+          type: number
+          format: double
+          nullable: true
         has_cover:
           type: boolean
         authors:
@@ -882,6 +1359,16 @@ components:
           nullable: true
         isbn_13:
           type: string
+          nullable: true
+        series_id:
+          type: string
+          format: uuid
+          nullable: true
+        clear_series:
+          type: boolean
+        series_index:
+          type: number
+          format: double
           nullable: true
         authors:
           type: array
@@ -1045,3 +1532,240 @@ components:
           nullable: true
         color:
           type: string
+
+    SearchHit:
+      type: object
+      required: [book, rank]
+      properties:
+        book:
+          $ref: "#/components/schemas/Book"
+        rank:
+          type: number
+          format: float
+
+    SearchResult:
+      type: object
+      required: [items, total, limit, offset, query]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchHit"
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+        query:
+          type: string
+
+    AuthorSummary:
+      type: object
+      required: [id, name, sort_name, book_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sort_name:
+          type: string
+        book_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    TagSummary:
+      type: object
+      required: [id, name, book_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        book_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    SeriesSummary:
+      type: object
+      required: [id, name, sort_name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sort_name:
+          type: string
+
+    Series:
+      type: object
+      required: [id, name, sort_name, book_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sort_name:
+          type: string
+        book_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+
+    SeriesDetail:
+      allOf:
+        - $ref: "#/components/schemas/Series"
+        - type: object
+          required: [books]
+          properties:
+            books:
+              type: array
+              items:
+                $ref: "#/components/schemas/Book"
+
+    CreateSeriesInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        sort_name:
+          type: string
+          nullable: true
+
+    UpdateSeriesInput:
+      type: object
+      properties:
+        name:
+          type: string
+        sort_name:
+          type: string
+
+    Shelf:
+      type: object
+      required: [id, user_id, name, book_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        book_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ShelfDetail:
+      allOf:
+        - $ref: "#/components/schemas/Shelf"
+        - type: object
+          required: [books]
+          properties:
+            books:
+              type: array
+              items:
+                $ref: "#/components/schemas/Book"
+
+    CreateShelfInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+
+    UpdateShelfInput:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+
+    MetadataSuggestion:
+      type: object
+      required: [provider, external_id, title, authors, tags]
+      properties:
+        provider:
+          type: string
+          enum: [openlibrary, googlebooks]
+        external_id:
+          type: string
+        title:
+          type: string
+        subtitle:
+          type: string
+          nullable: true
+        authors:
+          type: array
+          items:
+            type: string
+        description:
+          type: string
+          nullable: true
+        publisher:
+          type: string
+          nullable: true
+        published_date:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        isbn_10:
+          type: string
+          nullable: true
+        isbn_13:
+          type: string
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+        page_count:
+          type: integer
+          nullable: true
+        cover_url:
+          type: string
+          format: uri
+          nullable: true
+
+    MetadataSearchResult:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MetadataSuggestion"
+        warnings:
+          type: array
+          items:
+            type: string

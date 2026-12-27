@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"bookkeeper-server/internal/auth"
 	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/testutil"
 )
@@ -131,5 +132,134 @@ func TestCatalogServiceCRUD(t *testing.T) {
 	}
 	if err := svc.DeleteBook(ctx, created.ID); !errors.Is(err, catalog.ErrNotFound) {
 		t.Errorf("second DeleteBook error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCatalogAuthorsTagsSeriesAndShelves(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	authSvc := auth.NewService(pool)
+	svc := catalog.NewService(pool)
+
+	aliceSess, err := authSvc.SetupAdmin(ctx, "alice", "password123")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+	bob, err := authSvc.CreateUser(ctx, "bob", "password123", auth.RoleUser)
+	if err != nil {
+		t.Fatalf("CreateUser(bob): %v", err)
+	}
+
+	h1 := testutil.FakeSHA256("earthsea-1")
+	b1, _, err := svc.CreateBookFromIngest(ctx, catalog.IngestBookInput{
+		Title:            "A Wizard of Earthsea",
+		Authors:          []string{"Ursula K. Le Guin"},
+		Tags:             []string{"Fantasy", "Classic"},
+		SHA256:           h1,
+		Format:           "pdf",
+		MimeType:         "application/pdf",
+		SizeBytes:        1000,
+		OriginalFilename: "earthsea1.pdf",
+		StorageKey:       h1[:2] + "/" + h1 + ".pdf",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookFromIngest(1): %v", err)
+	}
+
+	h2 := testutil.FakeSHA256("earthsea-2")
+	b2, _, err := svc.CreateBookFromIngest(ctx, catalog.IngestBookInput{
+		Title:            "The Tombs of Atuan",
+		Authors:          []string{"Ursula K. Le Guin"},
+		Tags:             []string{"Fantasy"},
+		SHA256:           h2,
+		Format:           "pdf",
+		MimeType:         "application/pdf",
+		SizeBytes:        1200,
+		OriginalFilename: "earthsea2.pdf",
+		StorageKey:       h2[:2] + "/" + h2 + ".pdf",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookFromIngest(2): %v", err)
+	}
+
+	// Authors & Tags browsing
+	authors, err := svc.ListAuthors(ctx)
+	if err != nil || len(authors) != 1 || authors[0].BookCount != 2 {
+		t.Fatalf("ListAuthors() = (%+v, %v), want 1 author with book_count=2", authors, err)
+	}
+	authorBooks, err := svc.ListAuthorBooks(ctx, authors[0].ID)
+	if err != nil || len(authorBooks) != 2 {
+		t.Fatalf("ListAuthorBooks() = (%d, %v), want 2", len(authorBooks), err)
+	}
+
+	tags, err := svc.ListTags(ctx)
+	if err != nil || len(tags) != 2 {
+		t.Fatalf("ListTags() = (%+v, %v), want 2 tags", tags, err)
+	}
+	tagBooks, err := svc.ListTagBooks(ctx, tags[1].ID) // "fantasy"
+	if err != nil || len(tagBooks) != 2 {
+		t.Fatalf("ListTagBooks(fantasy) = (%d, %v), want 2", len(tagBooks), err)
+	}
+
+	// Series CRUD + ordering by series_index
+	ser, err := svc.CreateSeries(ctx, catalog.CreateSeriesInput{Name: "The Earthsea Cycle"})
+	if err != nil {
+		t.Fatalf("CreateSeries(): %v", err)
+	}
+	if _, err := svc.CreateSeries(ctx, catalog.CreateSeriesInput{Name: "The Earthsea Cycle"}); !errors.Is(err, catalog.ErrConflict) {
+		t.Errorf("duplicate CreateSeries() error = %v, want ErrConflict", err)
+	}
+
+	idx1 := 1.0
+	idx2 := 2.0
+	if _, err := svc.UpdateBook(ctx, b2.ID, catalog.UpdateBookInput{SeriesID: &ser.ID, SeriesIndex: &idx2}); err != nil {
+		t.Fatalf("UpdateBook(b2 series): %v", err)
+	}
+	updatedB1, err := svc.UpdateBook(ctx, b1.ID, catalog.UpdateBookInput{SeriesID: &ser.ID, SeriesIndex: &idx1})
+	if err != nil {
+		t.Fatalf("UpdateBook(b1 series): %v", err)
+	}
+	if updatedB1.Series == nil || updatedB1.Series.ID != ser.ID || updatedB1.SeriesIndex == nil || *updatedB1.SeriesIndex != 1.0 {
+		t.Errorf("unexpected series on book: %+v", updatedB1)
+	}
+
+	detail, err := svc.GetSeries(ctx, ser.ID)
+	if err != nil || len(detail.Books) != 2 || detail.Books[0].ID != b1.ID || detail.Books[1].ID != b2.ID {
+		t.Fatalf("GetSeries() order = %+v, err=%v, want [b1, b2]", detail.Books, err)
+	}
+
+	// Per-user shelves + cross-user isolation
+	shelf, err := svc.CreateShelf(ctx, aliceSess.User.ID, catalog.CreateShelfInput{
+		Name:        "Favorites",
+		Description: testutil.StringPtr("All-time greats"),
+	})
+	if err != nil {
+		t.Fatalf("CreateShelf(): %v", err)
+	}
+	if err := svc.AddBookToShelf(ctx, aliceSess.User.ID, shelf.ID, b1.ID); err != nil {
+		t.Fatalf("AddBookToShelf(): %v", err)
+	}
+	// Bob cannot view or modify Alice's shelf
+	if _, err := svc.GetShelf(ctx, bob.ID, shelf.ID); !errors.Is(err, catalog.ErrNotFound) {
+		t.Errorf("bob GetShelf(alice) error = %v, want ErrNotFound", err)
+	}
+	if err := svc.AddBookToShelf(ctx, bob.ID, shelf.ID, b2.ID); !errors.Is(err, catalog.ErrNotFound) {
+		t.Errorf("bob AddBookToShelf(alice) error = %v, want ErrNotFound", err)
+	}
+
+	shelfDetail, err := svc.GetShelf(ctx, aliceSess.User.ID, shelf.ID)
+	if err != nil || len(shelfDetail.Books) != 1 || shelfDetail.Books[0].ID != b1.ID {
+		t.Fatalf("GetShelf(alice) = (%+v, %v), want 1 book (b1)", shelfDetail, err)
+	}
+
+	if err := svc.RemoveBookFromShelf(ctx, aliceSess.User.ID, shelf.ID, b1.ID); err != nil {
+		t.Fatalf("RemoveBookFromShelf(): %v", err)
+	}
+	if err := svc.DeleteShelf(ctx, aliceSess.User.ID, shelf.ID); err != nil {
+		t.Fatalf("DeleteShelf(): %v", err)
+	}
+	if err := svc.DeleteSeries(ctx, ser.ID); err != nil {
+		t.Fatalf("DeleteSeries(): %v", err)
 	}
 }

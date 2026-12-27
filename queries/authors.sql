@@ -23,3 +23,26 @@ ORDER BY ba.position ASC, a.sort_name ASC;
 -- name: ClearBookAuthors :exec
 DELETE FROM book_authors
 WHERE book_id = $1;
+
+-- name: ListAuthors :many
+SELECT
+    a.id,
+    a.name,
+    a.sort_name,
+    a.created_at,
+    COUNT(DISTINCT ba.book_id) AS book_count
+FROM authors a
+LEFT JOIN book_authors ba ON ba.author_id = a.id
+GROUP BY a.id
+ORDER BY a.sort_name ASC, a.id ASC;
+
+-- name: GetAuthorByID :one
+SELECT * FROM authors
+WHERE id = $1;
+
+-- name: ListBooksByAuthor :many
+SELECT DISTINCT b.*
+FROM books b
+JOIN book_authors ba ON ba.book_id = b.id
+WHERE ba.author_id = $1
+ORDER BY b.sort_title ASC, b.id ASC;
