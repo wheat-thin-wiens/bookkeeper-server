@@ -152,3 +152,44 @@ func (q *Queries) ListBookFiles(ctx context.Context, bookID uuid.UUID) ([]BookFi
 	}
 	return items, nil
 }
+
+const updateBookFileStorage = `-- name: UpdateBookFileStorage :one
+UPDATE book_files
+SET sha256 = $3,
+    size_bytes = $4,
+    storage_key = $5
+WHERE id = $1 AND book_id = $2
+RETURNING id, book_id, sha256, format, mime_type, size_bytes, original_filename, storage_key, page_count, created_at
+`
+
+type UpdateBookFileStorageParams struct {
+	ID         uuid.UUID
+	BookID     uuid.UUID
+	Sha256     string
+	SizeBytes  int64
+	StorageKey string
+}
+
+func (q *Queries) UpdateBookFileStorage(ctx context.Context, arg UpdateBookFileStorageParams) (BookFile, error) {
+	row := q.db.QueryRow(ctx, updateBookFileStorage,
+		arg.ID,
+		arg.BookID,
+		arg.Sha256,
+		arg.SizeBytes,
+		arg.StorageKey,
+	)
+	var i BookFile
+	err := row.Scan(
+		&i.ID,
+		&i.BookID,
+		&i.Sha256,
+		&i.Format,
+		&i.MimeType,
+		&i.SizeBytes,
+		&i.OriginalFilename,
+		&i.StorageKey,
+		&i.PageCount,
+		&i.CreatedAt,
+	)
+	return i, err
+}

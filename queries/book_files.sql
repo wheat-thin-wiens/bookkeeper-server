@@ -25,3 +25,11 @@ WHERE sha256 = $1;
 SELECT * FROM book_files
 WHERE book_id = $1
 ORDER BY created_at ASC;
+
+-- name: UpdateBookFileStorage :one
+UPDATE book_files
+SET sha256 = $3,
+    size_bytes = $4,
+    storage_key = $5
+WHERE id = $1 AND book_id = $2
+RETURNING *;

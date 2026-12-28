@@ -94,6 +94,7 @@ type Querier interface {
 	UpdateAnnotation(ctx context.Context, arg UpdateAnnotationParams) (Annotation, error)
 	UpdateBook(ctx context.Context, arg UpdateBookParams) (Book, error)
 	UpdateBookCoverPath(ctx context.Context, arg UpdateBookCoverPathParams) (Book, error)
+	UpdateBookFileStorage(ctx context.Context, arg UpdateBookFileStorageParams) (BookFile, error)
 	UpdateReadingListPosition(ctx context.Context, arg UpdateReadingListPositionParams) error
 	UpdateSeries(ctx context.Context, arg UpdateSeriesParams) (Series, error)
 	UpdateShelf(ctx context.Context, arg UpdateShelfParams) (Shelf, error)

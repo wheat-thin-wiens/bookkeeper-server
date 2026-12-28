@@ -2,10 +2,14 @@ package reading
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +35,12 @@ const (
 // BookFileLookup fetches a book and its files through the catalog domain service.
 type BookFileLookup interface {
 	GetBook(ctx context.Context, id uuid.UUID) (catalog.Book, error)
+}
+
+// BookFileStorageUpdater is optionally implemented by BookFileLookup to update a book file's
+// stored SHA-256, size, and storage key after stripping embedded PDF highlights.
+type BookFileStorageUpdater interface {
+	ReplaceBookFileStorage(ctx context.Context, bookID, fileID uuid.UUID, sha256Hex, storageKey string, sizeBytes int64) (catalog.BookFile, error)
 }
 
 // Service manages per-user reading progress, bookmarks, and annotations.
@@ -485,7 +495,8 @@ func (s *Service) DeleteAnnotation(ctx context.Context, userID, bookID, annotati
 	return nil
 }
 
-// DeleteAllAnnotations deletes all annotations owned by userID for bookID.
+// DeleteAllAnnotations deletes all annotations owned by userID for bookID and strips
+// embedded highlights/markup annotations from the book's stored PDF file(s).
 func (s *Service) DeleteAllAnnotations(ctx context.Context, userID, bookID uuid.UUID) (int64, error) {
 	rows, err := s.queries.DeleteAllBookAnnotations(ctx, db.DeleteAllBookAnnotationsParams{
 		UserID: userID,
@@ -494,7 +505,100 @@ func (s *Service) DeleteAllAnnotations(ctx context.Context, userID, bookID uuid.
 	if err != nil {
 		return 0, fmt.Errorf("reading: delete all annotations: %w", err)
 	}
+
+	if err := s.stripBookPDFHighlights(ctx, bookID); err != nil {
+		return rows, err
+	}
 	return rows, nil
+}
+
+func (s *Service) stripBookPDFHighlights(ctx context.Context, bookID uuid.UUID) error {
+	if s.books == nil || s.store == nil {
+		return nil
+	}
+	updater, ok := s.books.(BookFileStorageUpdater)
+	if !ok {
+		return nil
+	}
+
+	book, err := s.books.GetBook(ctx, bookID)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("reading: load book for highlight stripping: %w", err)
+	}
+
+	for _, f := range book.Files {
+		if !strings.EqualFold(f.Format, "pdf") {
+			continue
+		}
+		if err := s.stripSinglePDFFile(ctx, updater, bookID, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) stripSinglePDFFile(ctx context.Context, updater BookFileStorageUpdater, bookID uuid.UUID, f catalog.BookFile) error {
+	pdfFile, err := s.store.OpenOriginal(ctx, f.StorageKey)
+	if err != nil {
+		return fmt.Errorf("reading: open pdf for highlight stripping: %w", err)
+	}
+
+	if ingest.CountPDFHighlights(ctx, pdfFile) == 0 {
+		_ = pdfFile.Close()
+		return nil
+	}
+
+	if _, err := pdfFile.Seek(0, io.SeekStart); err != nil {
+		_ = pdfFile.Close()
+		return fmt.Errorf("reading: rewind pdf for highlight stripping: %w", err)
+	}
+
+	cleanedTmp, err := os.CreateTemp("", "bookkeeper-strip-*.pdf")
+	if err != nil {
+		_ = pdfFile.Close()
+		return fmt.Errorf("reading: create temp file for highlight stripping: %w", err)
+	}
+	cleanedPath := cleanedTmp.Name()
+	defer func() {
+		_ = cleanedTmp.Close()
+		_ = os.Remove(cleanedPath)
+	}()
+
+	hasher := sha256.New()
+	stripErr := ingest.StripPDFAnnotations(ctx, pdfFile, io.MultiWriter(cleanedTmp, hasher))
+	_ = pdfFile.Close()
+	if stripErr != nil {
+		return fmt.Errorf("reading: strip pdf highlights: %w", stripErr)
+	}
+
+	newHashHex := hex.EncodeToString(hasher.Sum(nil))
+	if _, err := cleanedTmp.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("reading: rewind stripped pdf: %w", err)
+	}
+
+	newStorageKey, newSize, err := s.store.PutOriginal(ctx, newHashHex, f.Format, cleanedTmp)
+	if err != nil {
+		return fmt.Errorf("reading: store stripped pdf: %w", err)
+	}
+
+	if _, err := updater.ReplaceBookFileStorage(ctx, bookID, f.ID, newHashHex, newStorageKey, newSize); err != nil {
+		return fmt.Errorf("reading: update book file after highlight stripping: %w", err)
+	}
+
+	if f.StorageKey != newStorageKey {
+		if delErr := s.store.DeleteOriginal(ctx, f.StorageKey); delErr != nil && s.logger != nil {
+			s.logger.Warn("failed to remove old highlighted pdf after stripping",
+				slog.String("book_id", bookID.String()),
+				slog.String("storage_key", f.StorageKey),
+				slog.Any("error", delErr),
+			)
+		}
+	}
+	_ = s.store.DeleteDerived(ctx, fmt.Sprintf("clean/%s.pdf", f.SHA256))
+	return nil
 }
 
 func marshalPosition(pos *AnnotationPosition) ([]byte, error) {

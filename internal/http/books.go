@@ -46,6 +46,11 @@ type IngestService interface {
 	Ingest(ctx context.Context, filename string, r io.Reader) (ingest.Result, error)
 }
 
+// IngestWithOptionsService is optionally implemented by IngestService to support upload options.
+type IngestWithOptionsService interface {
+	IngestWithOptions(ctx context.Context, filename string, r io.Reader, opts ingest.IngestOptions) (ingest.Result, error)
+}
+
 type bookHandler struct {
 	catalog      CatalogService
 	coverUpdater CoverUpdater
@@ -126,15 +131,27 @@ func (h *bookHandler) uploadBook(c *gin.Context) {
 	}
 	defer func() { _ = f.Close() }()
 
-	res, err := h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
+	highlightsOpt := strings.ToLower(strings.TrimSpace(c.PostForm("highlights")))
+
+	var res ingest.Result
+	if highlightsOpt == "reset" {
+		if optSvc, ok := h.ingest.(IngestWithOptionsService); ok {
+			res, err = optSvc.IngestWithOptions(c.Request.Context(), fh.Filename, f, ingest.IngestOptions{
+				StripPDFHighlights: true,
+			})
+		} else {
+			res, err = h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
+		}
+	} else {
+		res, err = h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
+	}
 	if err != nil {
 		writeDomainError(c, err)
 		return
 	}
 
 	// Only import embedded PDF highlights if the uploader explicitly opted to preserve them.
-	if h.pdfImporter != nil && strings.EqualFold(res.File.Format, "pdf") &&
-		strings.EqualFold(strings.TrimSpace(c.PostForm("highlights")), "preserve") {
+	if h.pdfImporter != nil && strings.EqualFold(res.File.Format, "pdf") && highlightsOpt == "preserve" {
 		if user, ok := currentUser(c); ok {
 			_, _ = h.pdfImporter.ImportPDFHighlights(c.Request.Context(), user.ID, res.Book.ID)
 		}

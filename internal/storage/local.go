@@ -123,6 +123,21 @@ func (s *LocalStore) OpenOriginal(ctx context.Context, key string) (File, error)
 	return openFile(fullPath)
 }
 
+// DeleteOriginal removes an original file from libraryDir if it exists.
+func (s *LocalStore) DeleteOriginal(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fullPath, err := safeJoin(s.libraryDir, key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("storage: delete original: %w", err)
+	}
+	return nil
+}
+
 // PutDerived writes or replaces a derived file (e.g. cover thumbnail).
 func (s *LocalStore) PutDerived(ctx context.Context, key string, r io.Reader) (int64, error) {
 	if err := ctx.Err(); err != nil {

@@ -58,6 +58,17 @@ func TestLocalStorePutAndOpenOriginal(t *testing.T) {
 	if !bytes.Equal(got, content) {
 		t.Errorf("content = %q, want %q", got, content)
 	}
+
+	if err := store.DeleteOriginal(context.Background(), key); err != nil {
+		t.Fatalf("DeleteOriginal() error = %v", err)
+	}
+	if _, err := store.OpenOriginal(context.Background(), key); !errors.Is(err, ErrNotFound) {
+		t.Errorf("OpenOriginal after delete error = %v, want ErrNotFound", err)
+	}
+	// Deleting an already-missing original is a no-op.
+	if err := store.DeleteOriginal(context.Background(), key); err != nil {
+		t.Errorf("second DeleteOriginal() error = %v, want nil", err)
+	}
 }
 
 func TestLocalStoreDerived(t *testing.T) {

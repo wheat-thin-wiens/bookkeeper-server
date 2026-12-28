@@ -3,6 +3,8 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -108,5 +110,43 @@ func TestParsePDFDate(t *testing.T) {
 		if got == nil || *got != tc.want {
 			t.Errorf("parsePDFDate(%q) = %v, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestIngestWithOptionsStripPDFHighlights(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.NewLocalStore(filepath.Join(dir, "library"), filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+
+	cat := newMemCatalog()
+	svc := NewService(store, cat)
+	pdfBytes := buildHighlightedTestPDF(t)
+	origSum := sha256.Sum256(pdfBytes)
+	origHash := hex.EncodeToString(origSum[:])
+
+	ctx := context.Background()
+	res, err := svc.IngestWithOptions(ctx, "highlighted.pdf", bytes.NewReader(pdfBytes), IngestOptions{
+		StripPDFHighlights: true,
+	})
+	if err != nil {
+		t.Fatalf("IngestWithOptions() error = %v", err)
+	}
+	if res.EmbeddedHighlightCount != 0 {
+		t.Errorf("EmbeddedHighlightCount = %d, want 0", res.EmbeddedHighlightCount)
+	}
+	if res.File.SHA256 == origHash {
+		t.Errorf("expected stripped PDF to have a different SHA-256 than the highlighted input")
+	}
+
+	stored, err := store.OpenOriginal(ctx, res.File.StorageKey)
+	if err != nil {
+		t.Fatalf("OpenOriginal() error = %v", err)
+	}
+	defer func() { _ = stored.Close() }()
+
+	if count := CountPDFHighlights(ctx, stored); count != 0 {
+		t.Errorf("CountPDFHighlights(stored) = %d, want 0", count)
 	}
 }

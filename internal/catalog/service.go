@@ -107,6 +107,31 @@ func (s *Service) GetBookFile(ctx context.Context, bookID, fileID uuid.UUID) (Bo
 	return mapBookFile(row), nil
 }
 
+// ReplaceBookFileStorage updates a book file's content hash, size, and storage key
+// (for example, after stripping embedded PDF annotations).
+func (s *Service) ReplaceBookFileStorage(ctx context.Context, bookID, fileID uuid.UUID, sha256Hex, storageKey string, sizeBytes int64) (BookFile, error) {
+	sha := strings.ToLower(sanitizeText(sha256Hex))
+	key := sanitizeText(storageKey)
+	if sha == "" || key == "" || sizeBytes <= 0 {
+		return BookFile{}, fmt.Errorf("%w: sha256, storage_key, and positive size_bytes are required", ErrInvalidInput)
+	}
+
+	row, err := s.queries.UpdateBookFileStorage(ctx, db.UpdateBookFileStorageParams{
+		ID:         fileID,
+		BookID:     bookID,
+		Sha256:     sha,
+		SizeBytes:  sizeBytes,
+		StorageKey: key,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BookFile{}, ErrNotFound
+		}
+		return BookFile{}, mapCatalogDBError("update book file storage", err)
+	}
+	return mapBookFile(row), nil
+}
+
 // FindFileBySHA256 looks up an already-ingested file and its parent book by SHA-256 hash.
 func (s *Service) FindFileBySHA256(ctx context.Context, sha256Hex string) (Book, BookFile, error) {
 	fileRow, err := s.queries.GetBookFileBySHA256(ctx, strings.ToLower(strings.TrimSpace(sha256Hex)))

@@ -29,6 +29,9 @@ type Store interface {
 	// OpenOriginal opens an immutable original book file by its storage key.
 	OpenOriginal(ctx context.Context, key string) (File, error)
 
+	// DeleteOriginal removes an original book file if it exists (e.g., after replacing with a stripped copy).
+	DeleteOriginal(ctx context.Context, key string) error
+
 	// PutDerived writes or replaces a regenerable derived file (e.g., extracted cover).
 	PutDerived(ctx context.Context, key string, r io.Reader) (size int64, err error)
 

@@ -71,11 +71,18 @@ func (s *stubCatalog) GetBookFile(_ context.Context, bookID, fileID uuid.UUID) (
 }
 
 type stubIngest struct {
-	res ingest.Result
-	err error
+	res      ingest.Result
+	err      error
+	lastOpts ingest.IngestOptions
 }
 
 func (s *stubIngest) Ingest(_ context.Context, _ string, _ io.Reader) (ingest.Result, error) {
+	s.lastOpts = ingest.IngestOptions{}
+	return s.res, s.err
+}
+
+func (s *stubIngest) IngestWithOptions(_ context.Context, _ string, _ io.Reader, opts ingest.IngestOptions) (ingest.Result, error) {
+	s.lastOpts = opts
 	return s.res, s.err
 }
 
@@ -163,6 +170,39 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+	})
+
+	t.Run("POST /api/v1/books upload with highlights=reset strips PDF highlights", func(t *testing.T) {
+		ing := &stubIngest{res: ingest.Result{Book: book, File: bookFile}}
+		resetRouter := NewRouter(Dependencies{
+			Catalog: &stubCatalog{book: book, file: bookFile},
+			Ingest:  ing,
+			Store:   store,
+		})
+
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		part, err := mw.CreateFormFile("file", "sample.pdf")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = part.Write(payload)
+		if err := mw.WriteField("highlights", "reset"); err != nil {
+			t.Fatalf("WriteField: %v", err)
+		}
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		resetRouter.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+		if !ing.lastOpts.StripPDFHighlights {
+			t.Errorf("StripPDFHighlights = false, want true")
 		}
 	})
 

@@ -283,6 +283,83 @@ func TestOptInPDFHighlightImportAndCleanNewUsers(t *testing.T) {
 	}
 }
 
+func TestDeleteAllAnnotationsStripsStoredPDF(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	store, err := storage.NewLocalStore(filepath.Join(dir, "library"), filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+
+	authSvc := auth.NewService(pool)
+	catSvc := catalog.NewService(pool)
+	ingSvc := ingest.NewService(store, catSvc)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	readSvc := reading.NewService(pool).WithPDFImporter(catSvc, store, logger)
+
+	aliceSess, err := authSvc.SetupAdmin(ctx, "alice", "password123")
+	if err != nil {
+		t.Fatalf("SetupAdmin: %v", err)
+	}
+
+	res, err := ingSvc.Ingest(ctx, "highlighted.pdf", bytes.NewReader(buildPDFWithHighlight(t)))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if res.EmbeddedHighlightCount != 1 {
+		t.Fatalf("EmbeddedHighlightCount = %d, want 1", res.EmbeddedHighlightCount)
+	}
+	origSHA := res.File.SHA256
+	origKey := res.File.StorageKey
+
+	// Import highlight first so Alice has a DB annotation as well.
+	imported, err := readSvc.ImportPDFHighlights(ctx, aliceSess.User.ID, res.Book.ID)
+	if err != nil || imported.Imported != 1 {
+		t.Fatalf("ImportPDFHighlights = (%d, %v), want (1, nil)", imported.Imported, err)
+	}
+
+	// DeleteAllAnnotations deletes Alice's annotations AND strips embedded highlights from the PDF.
+	deleted, err := readSvc.DeleteAllAnnotations(ctx, aliceSess.User.ID, res.Book.ID)
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteAllAnnotations = (%d, %v), want (1, nil)", deleted, err)
+	}
+
+	updatedBook, err := catSvc.GetBook(ctx, res.Book.ID)
+	if err != nil {
+		t.Fatalf("GetBook: %v", err)
+	}
+	if len(updatedBook.Files) != 1 {
+		t.Fatalf("got %d files, want 1", len(updatedBook.Files))
+	}
+	updatedFile := updatedBook.Files[0]
+	if updatedFile.SHA256 == origSHA || updatedFile.StorageKey == origKey {
+		t.Fatalf("expected file SHA256/StorageKey to change after stripping; still (%s, %s)", updatedFile.SHA256, updatedFile.StorageKey)
+	}
+
+	// Old highlighted PDF should be removed from storage.
+	if _, err := store.OpenOriginal(ctx, origKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("OpenOriginal(oldKey) error = %v, want ErrNotFound", err)
+	}
+
+	// New stored PDF should have 0 embedded highlights.
+	cleanFile, err := store.OpenOriginal(ctx, updatedFile.StorageKey)
+	if err != nil {
+		t.Fatalf("OpenOriginal(newKey): %v", err)
+	}
+	defer func() { _ = cleanFile.Close() }()
+	if count := ingest.CountPDFHighlights(ctx, cleanFile); count != 0 {
+		t.Errorf("CountPDFHighlights(stripped) = %d, want 0", count)
+	}
+
+	// Subsequent ImportPDFHighlights should find nothing to import.
+	reimport, err := readSvc.ImportPDFHighlights(ctx, aliceSess.User.ID, res.Book.ID)
+	if err != nil || reimport.Imported != 0 || len(reimport.Items) != 0 {
+		t.Errorf("ImportPDFHighlights after strip = (%d, %d, %v), want (0, 0, nil)", reimport.Imported, len(reimport.Items), err)
+	}
+}
+
 func TestReadingListOrderingAndUserIsolation(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	ctx := context.Background()

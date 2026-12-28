@@ -30,6 +30,13 @@ type Result struct {
 	EmbeddedHighlightCount int              `json:"embedded_highlight_count"`
 }
 
+// IngestOptions configures optional upload-time transformations during ingest.
+type IngestOptions struct {
+	// StripPDFHighlights strips embedded highlights and markup annotations from PDF uploads
+	// before hashing, deduplication, cover rendering, and storage.
+	StripPDFHighlights bool
+}
+
 // Service coordinates hashing, deduplication, metadata extraction, storage, and catalog registration.
 type Service struct {
 	store   storage.Store
@@ -46,6 +53,11 @@ func NewService(store storage.Store, cat CatalogWriter) *Service {
 
 // Ingest processes an uploaded or dropped book stream without mutating the original bytes.
 func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Result, error) {
+	return s.IngestWithOptions(ctx, filename, r, IngestOptions{})
+}
+
+// IngestWithOptions processes an uploaded or dropped book stream with optional transformations.
+func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.Reader, opts IngestOptions) (Result, error) {
 	format, mimeType, err := detectFormat(filename)
 	if err != nil {
 		return Result{}, err
@@ -71,6 +83,35 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 	}
 
 	hashHex := hex.EncodeToString(hasher.Sum(nil))
+
+	// If requested, strip embedded PDF highlights/markup annotations from the document
+	// before hashing, deduplicating, rendering covers, and storing.
+	if format == "pdf" && opts.StripPDFHighlights {
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return Result{}, fmt.Errorf("ingest: rewind temp file for highlight check: %w", err)
+		}
+		if CountPDFHighlights(ctx, tmp) > 0 {
+			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+				return Result{}, fmt.Errorf("ingest: rewind temp file for highlight strip: %w", err)
+			}
+			cleanedTmp, err := os.CreateTemp("", "bookkeeper-ingest-clean-*.pdf")
+			if err != nil {
+				return Result{}, fmt.Errorf("ingest: create clean temp file: %w", err)
+			}
+			cleanedPath := cleanedTmp.Name()
+			cleanedHasher := sha256.New()
+			if err := StripPDFAnnotations(ctx, tmp, io.MultiWriter(cleanedTmp, cleanedHasher)); err != nil {
+				_ = cleanedTmp.Close()
+				_ = os.Remove(cleanedPath)
+				return Result{}, fmt.Errorf("ingest: strip pdf highlights: %w", err)
+			}
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+			tmp = cleanedTmp
+			tmpPath = cleanedPath
+			hashHex = hex.EncodeToString(cleanedHasher.Sum(nil))
+		}
+	}
 
 	// Deduplicate by SHA-256 before touching storage or creating catalog rows.
 	existingBook, existingFile, err := s.catalog.FindFileBySHA256(ctx, hashHex)
