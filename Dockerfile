@@ -39,6 +39,6 @@ WORKDIR /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
-  CMD wget -q0- http://127.0.0.1:8080/readyz >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1:8080/readyz >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/bookkeeper-server"]
