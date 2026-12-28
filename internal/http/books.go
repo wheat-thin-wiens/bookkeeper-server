@@ -85,7 +85,7 @@ func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
 	books.POST("", h.uploadBook)
 	books.GET("/:id", h.getBook)
 	books.PATCH("/:id", h.updateBook)
-	books.DELETE("/:id", h.deleteBook)
+	books.DELETE("/:id", requireAdmin(), h.deleteBook)
 	books.GET("/:id/files/:fileId", h.downloadBookFile)
 	books.GET("/:id/cover", h.getBookCover)
 	if h.coverUpdater != nil {

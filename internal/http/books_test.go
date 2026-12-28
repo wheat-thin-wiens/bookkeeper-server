@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"bookkeeper-server/internal/auth"
 	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/ingest"
 	"bookkeeper-server/internal/storage"
@@ -248,7 +249,7 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 		}
 	})
 
-	t.Run("PATCH and DELETE /api/v1/books/:id", func(t *testing.T) {
+	t.Run("PATCH /api/v1/books/:id", func(t *testing.T) {
 		url := "/api/v1/books/" + bookID.String()
 
 		req := httptest.NewRequest(http.MethodPatch, url, bytes.NewBufferString(`{"title":"Updated Title"}`))
@@ -258,12 +259,41 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("PATCH status = %d, want %d", rec.Code, http.StatusOK)
 		}
+	})
 
-		delReq := httptest.NewRequest(http.MethodDelete, url, nil)
-		delRec := httptest.NewRecorder()
-		r.ServeHTTP(delRec, delReq)
-		if delRec.Code != http.StatusNoContent {
-			t.Fatalf("DELETE status = %d, want %d", delRec.Code, http.StatusNoContent)
+	t.Run("DELETE /api/v1/books/:id requires admin", func(t *testing.T) {
+		url := "/api/v1/books/" + bookID.String()
+
+		// Non-admin receives 403 Forbidden
+		userRouter := NewRouter(Dependencies{
+			Logger:  discardLogger(),
+			Auth:    &stubAuth{user: auth.User{ID: uuid.New(), Username: "reader", Role: auth.RoleUser}, sessionToken: "user-sess"},
+			Catalog: &stubCatalog{book: book, file: bookFile},
+			Ingest:  &stubIngest{res: ingest.Result{Book: book, File: bookFile}},
+			Store:   store,
+		})
+		userReq := httptest.NewRequest(http.MethodDelete, url, nil)
+		userReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "user-sess"})
+		userRec := httptest.NewRecorder()
+		userRouter.ServeHTTP(userRec, userReq)
+		if userRec.Code != http.StatusForbidden {
+			t.Fatalf("non-admin DELETE status = %d, want %d; body=%s", userRec.Code, http.StatusForbidden, userRec.Body.String())
+		}
+
+		// Admin receives 204 No Content
+		adminRouter := NewRouter(Dependencies{
+			Logger:  discardLogger(),
+			Auth:    &stubAuth{user: auth.User{ID: uuid.New(), Username: "admin", Role: auth.RoleAdmin}, sessionToken: "admin-sess"},
+			Catalog: &stubCatalog{book: book, file: bookFile},
+			Ingest:  &stubIngest{res: ingest.Result{Book: book, File: bookFile}},
+			Store:   store,
+		})
+		adminReq := httptest.NewRequest(http.MethodDelete, url, nil)
+		adminReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "admin-sess"})
+		adminRec := httptest.NewRecorder()
+		adminRouter.ServeHTTP(adminRec, adminReq)
+		if adminRec.Code != http.StatusNoContent {
+			t.Fatalf("admin DELETE status = %d, want %d; body=%s", adminRec.Code, http.StatusNoContent, adminRec.Body.String())
 		}
 	})
 }
