@@ -376,6 +376,6 @@ func writeAuthError(c *gin.Context, err error) {
 	case errors.Is(err, auth.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not found")
 	default:
-		writeError(c, http.StatusInternalServerError, "internal server error")
+		writeInternalError(c, err)
 	}
 }

@@ -188,3 +188,38 @@ func TestIngestValidationErrors(t *testing.T) {
 		t.Errorf("empty file error = %v, want ErrEmptyFile", err)
 	}
 }
+
+func TestSanitizeMetadata(t *testing.T) {
+	sub := "Sub\x00title"
+	desc := "Caf\xe9\x00 notes"
+	onlyNul := "\x00\x00 "
+	meta := ExtractedMetadata{
+		Title:       "\x00\xff\xfe",
+		Subtitle:    &sub,
+		Description: &desc,
+		Publisher:   &onlyNul,
+		Authors:     []string{"Alice\x00 Smith", "\x00", "Bob\xe9"},
+		Tags:        []string{"go\x00lang", "\xff"},
+	}
+
+	sanitizeMetadata(&meta, "Fallback Title")
+
+	if meta.Title != "Fallback Title" {
+		t.Errorf("Title = %q, want %q", meta.Title, "Fallback Title")
+	}
+	if meta.Subtitle == nil || *meta.Subtitle != "Subtitle" {
+		t.Errorf("Subtitle = %v, want %q", meta.Subtitle, "Subtitle")
+	}
+	if meta.Description == nil || *meta.Description != "Caf notes" {
+		t.Errorf("Description = %v, want %q", meta.Description, "Caf notes")
+	}
+	if meta.Publisher != nil {
+		t.Errorf("Publisher = %q, want nil", *meta.Publisher)
+	}
+	if len(meta.Authors) != 2 || meta.Authors[0] != "Alice Smith" || meta.Authors[1] != "Bob" {
+		t.Errorf("Authors = %#v, want [Alice Smith Bob]", meta.Authors)
+	}
+	if len(meta.Tags) != 1 || meta.Tags[0] != "golang" {
+		t.Errorf("Tags = %#v, want [golang]", meta.Tags)
+	}
+}

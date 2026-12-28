@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -125,7 +126,7 @@ func (s *Service) FindFileBySHA256(ctx context.Context, sha256Hex string) (Book,
 
 // CreateBookFromIngest atomically creates a book, its file record, authors, and tags.
 func (s *Service) CreateBookFromIngest(ctx context.Context, in IngestBookInput) (Book, BookFile, error) {
-	title := strings.TrimSpace(in.Title)
+	title := sanitizeText(in.Title)
 	if title == "" {
 		return Book{}, BookFile{}, fmt.Errorf("%w: title is required", ErrInvalidInput)
 	}
@@ -156,12 +157,12 @@ func (s *Service) CreateBookFromIngest(ctx context.Context, in IngestBookInput) 
 
 	fileRow, err := q.CreateBookFile(ctx, db.CreateBookFileParams{
 		BookID:           bookRow.ID,
-		Sha256:           strings.ToLower(strings.TrimSpace(in.SHA256)),
-		Format:           strings.ToLower(strings.TrimSpace(in.Format)),
-		MimeType:         strings.TrimSpace(in.MimeType),
+		Sha256:           strings.ToLower(sanitizeText(in.SHA256)),
+		Format:           strings.ToLower(sanitizeText(in.Format)),
+		MimeType:         sanitizeText(in.MimeType),
 		SizeBytes:        in.SizeBytes,
-		OriginalFilename: in.OriginalFilename,
-		StorageKey:       in.StorageKey,
+		OriginalFilename: sanitizeText(in.OriginalFilename),
+		StorageKey:       sanitizeText(in.StorageKey),
 		PageCount:        in.PageCount,
 	})
 	if err != nil {
@@ -208,7 +209,7 @@ func (s *Service) UpdateBook(ctx context.Context, id uuid.UUID, in UpdateBookInp
 	title := existing.Title
 	sortTitle := existing.SortTitle
 	if in.Title != nil {
-		trimmed := strings.TrimSpace(*in.Title)
+		trimmed := sanitizeText(*in.Title)
 		if trimmed == "" {
 			return Book{}, fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
 		}
@@ -218,7 +219,7 @@ func (s *Service) UpdateBook(ctx context.Context, id uuid.UUID, in UpdateBookInp
 		}
 	}
 	if in.SortTitle != nil {
-		trimmed := strings.TrimSpace(*in.SortTitle)
+		trimmed := sanitizeText(*in.SortTitle)
 		if trimmed == "" {
 			return Book{}, fmt.Errorf("%w: sort_title cannot be empty", ErrInvalidInput)
 		}
@@ -306,7 +307,7 @@ func (s *Service) DeleteBook(ctx context.Context, id uuid.UUID) error {
 
 // SetBookCover updates a book's derived cover_path and returns the hydrated book.
 func (s *Service) SetBookCover(ctx context.Context, id uuid.UUID, coverPath string) (Book, error) {
-	trimmed := strings.TrimSpace(coverPath)
+	trimmed := sanitizeText(coverPath)
 	if trimmed == "" {
 		return Book{}, fmt.Errorf("%w: cover path is required", ErrInvalidInput)
 	}
@@ -396,7 +397,7 @@ func (s *Service) hydrateBook(ctx context.Context, q *db.Queries, row db.Book) (
 
 func attachAuthors(ctx context.Context, q *db.Queries, bookID uuid.UUID, names []string) error {
 	for i, raw := range names {
-		name := strings.TrimSpace(raw)
+		name := sanitizeText(raw)
 		if name == "" {
 			continue
 		}
@@ -429,7 +430,7 @@ func attachAuthors(ctx context.Context, q *db.Queries, bookID uuid.UUID, names [
 
 func attachTags(ctx context.Context, q *db.Queries, bookID uuid.UUID, rawTags []string) error {
 	for _, raw := range rawTags {
-		name := strings.ToLower(strings.TrimSpace(raw))
+		name := strings.ToLower(sanitizeText(raw))
 		if name == "" {
 			continue
 		}
@@ -489,11 +490,21 @@ func SortAuthorName(name string) string {
 	return last + ", " + rest
 }
 
+// sanitizeText removes NUL bytes and invalid UTF-8 sequences that PostgreSQL TEXT columns reject,
+// then trims surrounding whitespace.
+func sanitizeText(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	return strings.TrimSpace(s)
+}
+
 func trimOptional(s *string) *string {
 	if s == nil {
 		return nil
 	}
-	trimmed := strings.TrimSpace(*s)
+	trimmed := sanitizeText(*s)
 	if trimmed == "" {
 		return nil
 	}

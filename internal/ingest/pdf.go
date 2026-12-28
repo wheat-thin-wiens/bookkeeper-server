@@ -261,5 +261,5 @@ func cleanPDFString(s string) string {
 	if strings.HasPrefix(s, "\xfe\xff") || strings.HasPrefix(s, "\xff\xfe") {
 		return ""
 	}
-	return strings.TrimSpace(s)
+	return sanitizeText(s)
 }

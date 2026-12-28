@@ -424,6 +424,6 @@ func writeDomainError(c *gin.Context, err error) {
 	case errors.Is(err, ingest.ErrUnsupportedFormat):
 		writeError(c, http.StatusUnsupportedMediaType, "unsupported book format (expected .epub or .pdf)")
 	default:
-		writeError(c, http.StatusInternalServerError, "internal server error")
+		writeInternalError(c, err)
 	}
 }

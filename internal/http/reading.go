@@ -443,6 +443,6 @@ func writeReadingError(c *gin.Context, err error) {
 	case errors.Is(err, reading.ErrInvalidInput):
 		writeError(c, http.StatusBadRequest, err.Error())
 	default:
-		writeError(c, http.StatusInternalServerError, "internal server error")
+		writeInternalError(c, err)
 	}
 }

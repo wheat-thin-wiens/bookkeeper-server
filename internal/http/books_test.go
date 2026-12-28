@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,4 +226,49 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 			t.Fatalf("DELETE status = %d, want %d", delRec.Code, http.StatusNoContent)
 		}
 	})
+}
+
+func TestInternalServerErrorLogging(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	dir := t.TempDir()
+	store, err := storage.NewLocalStore(filepath.Join(dir, "library"), filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore() error = %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	r := NewRouter(Dependencies{
+		Logger:  logger,
+		Catalog: &stubCatalog{},
+		Ingest:  &stubIngest{err: errors.New("ingest: store original: permission denied")},
+		Store:   store,
+	})
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "sample.epub")
+	if err != nil {
+		t.Fatalf("CreateFormFile() error = %v", err)
+	}
+	_, _ = part.Write([]byte("epub-bytes"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+
+	logged := logBuf.String()
+	for _, want := range []string{"method=POST", "path=/api/v1/books", "permission denied"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("error log %q missing %q", logged, want)
+		}
+	}
 }

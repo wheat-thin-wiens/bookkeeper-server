@@ -23,8 +23,8 @@ FROM alpine:3.21
 RUN apk add --no-cache poppler-utils ca-certificates tzdata
 
 RUN addgroup -g 1000 -S bookkeeper \
-  && adduser -u 1000 -S bookkeeper \
-  && mkdir -p /data/{library,derived} \
+  && adduser -u 1000 -S -G bookkeeper bookkeeper \
+  && mkdir -p /data/library /data/derived \
   && chown -R bookkeeper:bookkeeper /data
 
 COPY --from=builder /out/bookkeeper-server /usr/local/bin/bookkeeper-server

@@ -39,3 +39,27 @@ func TestSortAuthorName(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeText(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"Normal Title", "Normal Title"},
+		{"Hello\x00World", "HelloWorld"},
+		{"  \x00\xff\xfe  ", ""},
+		{"Caf\xe9", "Caf"},
+		{"日本語", "日本語"},
+	}
+
+	for _, tc := range tests {
+		if got := sanitizeText(tc.in); got != tc.want {
+			t.Errorf("sanitizeText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	empty := "\x00 "
+	if got := trimOptional(&empty); got != nil {
+		t.Errorf("trimOptional(%q) = %q, want nil", empty, *got)
+	}
+}

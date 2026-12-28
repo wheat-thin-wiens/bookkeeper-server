@@ -102,6 +102,7 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 	default:
 		meta = ExtractedMetadata{Title: fallbackTitleFromFilename(filename)}
 	}
+	sanitizeMetadata(&meta, fallbackTitleFromFilename(filename))
 
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return Result{}, fmt.Errorf("ingest: rewind temp file: %w", err)
@@ -120,6 +121,11 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 		}
 	}
 
+	originalFilename := sanitizeText(filepath.Base(filename))
+	if originalFilename == "" {
+		originalFilename = hashHex + "." + format
+	}
+
 	book, file, err := s.catalog.CreateBookFromIngest(ctx, catalog.IngestBookInput{
 		Title:            meta.Title,
 		Subtitle:         meta.Subtitle,
@@ -136,7 +142,7 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 		Format:           format,
 		MimeType:         mimeType,
 		SizeBytes:        storedSize,
-		OriginalFilename: filepath.Base(filename),
+		OriginalFilename: originalFilename,
 		StorageKey:       storageKey,
 		PageCount:        meta.PageCount,
 	})

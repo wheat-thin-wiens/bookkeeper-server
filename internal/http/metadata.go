@@ -76,6 +76,6 @@ func writeMetadataError(c *gin.Context, err error) {
 	case errors.Is(err, catalog.ErrNotFound):
 		writeError(c, http.StatusNotFound, "not found")
 	default:
-		writeError(c, http.StatusInternalServerError, "internal server error")
+		writeInternalError(c, err)
 	}
 }

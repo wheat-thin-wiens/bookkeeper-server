@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -107,5 +108,23 @@ func TestLocalStoreRejectsTraversal(t *testing.T) {
 		if _, err := store.OpenDerived(context.Background(), k); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("OpenDerived(%q) error = %v, want ErrInvalidKey", k, err)
 		}
+	}
+}
+
+func TestNewLocalStoreRejectsReadOnlyDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipping permission test when running as root")
+	}
+
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "library")
+	derivedDir := filepath.Join(dir, "derived")
+	if err := os.MkdirAll(libDir, 0o555); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(libDir, 0o750) })
+
+	if _, err := NewLocalStore(libDir, derivedDir); err == nil {
+		t.Fatal("NewLocalStore() expected error for read-only libraryDir, got nil")
 	}
 }

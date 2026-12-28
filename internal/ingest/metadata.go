@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -100,9 +101,58 @@ func coverExtFromMediaType(mediaType, href string) string {
 }
 
 func ptrIfNonEmpty(s string) *string {
-	trimmed := strings.TrimSpace(s)
+	trimmed := sanitizeText(s)
 	if trimmed == "" {
 		return nil
 	}
 	return &trimmed
+}
+
+// sanitizeText removes NUL bytes and invalid UTF-8 sequences that PostgreSQL TEXT columns reject,
+// then trims surrounding whitespace.
+func sanitizeText(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	return strings.TrimSpace(s)
+}
+
+func sanitizeOptional(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	return ptrIfNonEmpty(*s)
+}
+
+func sanitizeSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if cleaned := sanitizeText(item); cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
+func sanitizeMetadata(meta *ExtractedMetadata, fallbackTitle string) {
+	meta.Title = sanitizeText(meta.Title)
+	if meta.Title == "" {
+		meta.Title = sanitizeText(fallbackTitle)
+	}
+	if meta.Title == "" {
+		meta.Title = "Untitled"
+	}
+	meta.Subtitle = sanitizeOptional(meta.Subtitle)
+	meta.Description = sanitizeOptional(meta.Description)
+	meta.Publisher = sanitizeOptional(meta.Publisher)
+	meta.PublishedDate = sanitizeOptional(meta.PublishedDate)
+	meta.Language = sanitizeOptional(meta.Language)
+	meta.ISBN10 = sanitizeOptional(meta.ISBN10)
+	meta.ISBN13 = sanitizeOptional(meta.ISBN13)
+	meta.Authors = sanitizeSlice(meta.Authors)
+	meta.Tags = sanitizeSlice(meta.Tags)
 }

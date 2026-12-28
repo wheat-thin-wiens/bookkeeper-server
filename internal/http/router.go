@@ -93,8 +93,11 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	return r
 }
 
+const loggerContextKey = "bookkeeper.logger"
+
 func requestLogger(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Set(loggerContextKey, logger)
 		start := time.Now()
 		path := c.Request.URL.Path
 		query := c.Request.URL.RawQuery
@@ -114,4 +117,33 @@ func requestLogger(logger *slog.Logger) gin.HandlerFunc {
 
 		logger.Info("http request", attrs...)
 	}
+}
+
+func loggerFromContext(c *gin.Context) *slog.Logger {
+	if c != nil {
+		if v, ok := c.Get(loggerContextKey); ok {
+			if logger, ok := v.(*slog.Logger); ok && logger != nil {
+				return logger
+			}
+		}
+	}
+	return slog.Default()
+}
+
+func writeInternalError(c *gin.Context, err error) {
+	ctx := context.Background()
+	var method, path string
+	if c.Request != nil {
+		ctx = c.Request.Context()
+		method = c.Request.Method
+		if c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
+	}
+	loggerFromContext(c).ErrorContext(ctx, "internal server error",
+		slog.String("method", method),
+		slog.String("path", path),
+		slog.Any("error", err),
+	)
+	writeError(c, http.StatusInternalServerError, "internal server error")
 }

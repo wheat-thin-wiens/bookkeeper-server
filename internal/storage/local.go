@@ -40,17 +40,31 @@ func NewLocalStore(libraryDir, derivedDir string) (*LocalStore, error) {
 		return nil, fmt.Errorf("storage: resolve derivedDir: %w", err)
 	}
 
-	if err := os.MkdirAll(absLib, 0o750); err != nil {
-		return nil, fmt.Errorf("storage: create libraryDir: %w", err)
+	if err := ensureWritableDir(absLib); err != nil {
+		return nil, fmt.Errorf("storage: libraryDir: %w", err)
 	}
-	if err := os.MkdirAll(absDerived, 0o750); err != nil {
-		return nil, fmt.Errorf("storage: create derivedDir: %w", err)
+	if err := ensureWritableDir(absDerived); err != nil {
+		return nil, fmt.Errorf("storage: derivedDir: %w", err)
 	}
 
 	return &LocalStore{
 		libraryDir: absLib,
 		derivedDir: absDerived,
 	}, nil
+}
+
+func ensureWritableDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".bookkeeper-write-check-*")
+	if err != nil {
+		return fmt.Errorf("directory %q is not writable: %w", dir, err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
 }
 
 // PutOriginal stores an immutable content-addressed original file.

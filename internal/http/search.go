@@ -50,7 +50,7 @@ func (h *searchHandler) searchBooks(c *gin.Context) {
 			writeError(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeError(c, http.StatusInternalServerError, "internal server error")
+		writeInternalError(c, err)
 		return
 	}
 
