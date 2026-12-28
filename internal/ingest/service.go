@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/google/uuid"
+
 	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/storage"
 )
@@ -20,6 +22,12 @@ import (
 type CatalogWriter interface {
 	FindFileBySHA256(ctx context.Context, sha256Hex string) (catalog.Book, catalog.BookFile, error)
 	CreateBookFromIngest(ctx context.Context, in catalog.IngestBookInput) (catalog.Book, catalog.BookFile, error)
+}
+
+// BookFileStorageUpdater is optionally implemented by CatalogWriter to replace an existing
+// book file's content hash, size, and storage key in place (e.g., when stripping PDF highlights).
+type BookFileStorageUpdater interface {
+	ReplaceBookFileStorage(ctx context.Context, bookID, fileID uuid.UUID, sha256Hex, storageKey string, sizeBytes int64) (catalog.BookFile, error)
 }
 
 // Result describes the outcome of ingesting a book file.
@@ -33,8 +41,10 @@ type Result struct {
 // IngestOptions configures optional upload-time transformations during ingest.
 type IngestOptions struct {
 	// StripPDFHighlights strips embedded highlights and markup annotations from PDF uploads
-	// before hashing, deduplication, cover rendering, and storage.
+	// before hashing, deduplication, cover rendering, and storage (or updates an existing book in place).
 	StripPDFHighlights bool
+	// PreservePDFHighlights indicates the uploader explicitly chose to preserve embedded PDF highlights.
+	PreservePDFHighlights bool
 }
 
 // Service coordinates hashing, deduplication, metadata extraction, storage, and catalog registration.
@@ -84,8 +94,37 @@ func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.R
 
 	hashHex := hex.EncodeToString(hasher.Sum(nil))
 
-	// If requested, strip embedded PDF highlights/markup annotations from the document
-	// before hashing, deduplicating, rendering covers, and storing.
+	// Deduplicate by raw uploaded SHA-256 before any highlight-stripping/rewriting
+	// so two-step highlight prompts (initial upload followed by preserve/reset) match the existing book.
+	existingBook, existingFile, err := s.catalog.FindFileBySHA256(ctx, hashHex)
+	if err == nil {
+		if format == "pdf" && opts.StripPDFHighlights {
+			return s.stripExistingPDFFile(ctx, tmp, existingBook, existingFile)
+		}
+		if format == "pdf" && opts.PreservePDFHighlights {
+			var embeddedHighlights int
+			if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr == nil {
+				embeddedHighlights = CountPDFHighlights(ctx, tmp)
+			}
+			return Result{
+				Book:                   existingBook,
+				File:                   existingFile,
+				Duplicate:              false,
+				EmbeddedHighlightCount: embeddedHighlights,
+			}, nil
+		}
+		return Result{
+			Book:      existingBook,
+			File:      existingFile,
+			Duplicate: true,
+		}, nil
+	}
+	if !errors.Is(err, catalog.ErrNotFound) {
+		return Result{}, fmt.Errorf("ingest: check duplicate: %w", err)
+	}
+
+	// If requested on a brand-new upload, strip embedded PDF highlights/markup annotations
+	// before hashing, cover rendering, and storing.
 	if format == "pdf" && opts.StripPDFHighlights {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return Result{}, fmt.Errorf("ingest: rewind temp file for highlight check: %w", err)
@@ -110,20 +149,18 @@ func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.R
 			tmp = cleanedTmp
 			tmpPath = cleanedPath
 			hashHex = hex.EncodeToString(cleanedHasher.Sum(nil))
-		}
-	}
 
-	// Deduplicate by SHA-256 before touching storage or creating catalog rows.
-	existingBook, existingFile, err := s.catalog.FindFileBySHA256(ctx, hashHex)
-	if err == nil {
-		return Result{
-			Book:      existingBook,
-			File:      existingFile,
-			Duplicate: true,
-		}, nil
-	}
-	if !errors.Is(err, catalog.ErrNotFound) {
-		return Result{}, fmt.Errorf("ingest: check duplicate: %w", err)
+			// Check if the cleaned PDF already exists in the catalog.
+			if cleanBook, cleanFile, findErr := s.catalog.FindFileBySHA256(ctx, hashHex); findErr == nil {
+				return Result{
+					Book:      cleanBook,
+					File:      cleanFile,
+					Duplicate: true,
+				}, nil
+			} else if !errors.Is(findErr, catalog.ErrNotFound) {
+				return Result{}, fmt.Errorf("ingest: check duplicate after highlight strip: %w", findErr)
+			}
+		}
 	}
 
 	if err := tmp.Sync(); err != nil {
@@ -196,5 +233,77 @@ func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.R
 		File:                   file,
 		Duplicate:              false,
 		EmbeddedHighlightCount: embeddedHighlights,
+	}, nil
+}
+
+func (s *Service) stripExistingPDFFile(ctx context.Context, src io.ReadSeeker, existingBook catalog.Book, existingFile catalog.BookFile) (Result, error) {
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return Result{}, fmt.Errorf("ingest: rewind pdf for highlight check: %w", err)
+	}
+	if CountPDFHighlights(ctx, src) == 0 {
+		return Result{
+			Book:                   existingBook,
+			File:                   existingFile,
+			Duplicate:              false,
+			EmbeddedHighlightCount: 0,
+		}, nil
+	}
+
+	updater, ok := s.catalog.(BookFileStorageUpdater)
+	if !ok {
+		return Result{}, fmt.Errorf("ingest: catalog does not support replacing book file storage")
+	}
+
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return Result{}, fmt.Errorf("ingest: rewind pdf for highlight strip: %w", err)
+	}
+
+	cleanedTmp, err := os.CreateTemp("", "bookkeeper-ingest-clean-*.pdf")
+	if err != nil {
+		return Result{}, fmt.Errorf("ingest: create clean temp file: %w", err)
+	}
+	cleanedPath := cleanedTmp.Name()
+	defer func() {
+		_ = cleanedTmp.Close()
+		_ = os.Remove(cleanedPath)
+	}()
+
+	cleanedHasher := sha256.New()
+	if err := StripPDFAnnotations(ctx, src, io.MultiWriter(cleanedTmp, cleanedHasher)); err != nil {
+		return Result{}, fmt.Errorf("ingest: strip pdf highlights: %w", err)
+	}
+
+	cleanedHashHex := hex.EncodeToString(cleanedHasher.Sum(nil))
+	if _, err := cleanedTmp.Seek(0, io.SeekStart); err != nil {
+		return Result{}, fmt.Errorf("ingest: rewind cleaned pdf: %w", err)
+	}
+
+	newStorageKey, newSize, err := s.store.PutOriginal(ctx, cleanedHashHex, existingFile.Format, cleanedTmp)
+	if err != nil {
+		return Result{}, fmt.Errorf("ingest: store cleaned pdf: %w", err)
+	}
+
+	updatedFile, err := updater.ReplaceBookFileStorage(ctx, existingBook.ID, existingFile.ID, cleanedHashHex, newStorageKey, newSize)
+	if err != nil {
+		return Result{}, fmt.Errorf("ingest: update book file after highlight strip: %w", err)
+	}
+
+	if existingFile.StorageKey != newStorageKey {
+		_ = s.store.DeleteOriginal(ctx, existingFile.StorageKey)
+	}
+	_ = s.store.DeleteDerived(ctx, fmt.Sprintf("clean/%s.pdf", existingFile.SHA256))
+
+	for i := range existingBook.Files {
+		if existingBook.Files[i].ID == updatedFile.ID {
+			existingBook.Files[i] = updatedFile
+			break
+		}
+	}
+
+	return Result{
+		Book:                   existingBook,
+		File:                   updatedFile,
+		Duplicate:              false,
+		EmbeddedHighlightCount: 0,
 	}, nil
 }

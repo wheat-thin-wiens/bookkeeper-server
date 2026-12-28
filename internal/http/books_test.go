@@ -207,6 +207,40 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 		}
 	})
 
+	t.Run("POST /api/v1/books upload with highlights=preserve sets PreservePDFHighlights", func(t *testing.T) {
+		ing := &stubIngest{res: ingest.Result{Book: book, File: bookFile}}
+		preserveRouter := NewRouter(Dependencies{
+			Logger:  discardLogger(),
+			Catalog: &stubCatalog{book: book, file: bookFile},
+			Ingest:  ing,
+			Store:   store,
+		})
+
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		part, err := mw.CreateFormFile("file", "sample.pdf")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = part.Write(payload)
+		if err := mw.WriteField("highlights", "preserve"); err != nil {
+			t.Fatalf("WriteField: %v", err)
+		}
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		preserveRouter.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+		}
+		if !ing.lastOpts.PreservePDFHighlights {
+			t.Errorf("PreservePDFHighlights = false, want true")
+		}
+	})
+
 	t.Run("GET /api/v1/books/:id/files/:fileId supports Range and ETag", func(t *testing.T) {
 		url := "/api/v1/books/" + bookID.String() + "/files/" + fileID.String()
 

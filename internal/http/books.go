@@ -51,13 +51,19 @@ type IngestWithOptionsService interface {
 	IngestWithOptions(ctx context.Context, filename string, r io.Reader, opts ingest.IngestOptions) (ingest.Result, error)
 }
 
+// AnnotationDeleter is optionally implemented by ReadingService to clear annotations on highlight reset.
+type AnnotationDeleter interface {
+	DeleteAllAnnotations(ctx context.Context, userID, bookID uuid.UUID) (int64, error)
+}
+
 type bookHandler struct {
-	catalog      CatalogService
-	coverUpdater CoverUpdater
-	coverFetcher CoverFetcher
-	pdfImporter  PDFHighlightImporter
-	ingest       IngestService
-	store        storage.Store
+	catalog           CatalogService
+	coverUpdater      CoverUpdater
+	coverFetcher      CoverFetcher
+	pdfImporter       PDFHighlightImporter
+	annotationDeleter AnnotationDeleter
+	ingest            IngestService
+	store             storage.Store
 }
 
 func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
@@ -78,6 +84,9 @@ func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
 	}
 	if imp, ok := deps.Reading.(PDFHighlightImporter); ok {
 		h.pdfImporter = imp
+	}
+	if del, ok := deps.Reading.(AnnotationDeleter); ok {
+		h.annotationDeleter = del
 	}
 
 	books := v1.Group("/books")
@@ -134,10 +143,11 @@ func (h *bookHandler) uploadBook(c *gin.Context) {
 	highlightsOpt := strings.ToLower(strings.TrimSpace(c.PostForm("highlights")))
 
 	var res ingest.Result
-	if highlightsOpt == "reset" {
+	if highlightsOpt == "reset" || highlightsOpt == "preserve" {
 		if optSvc, ok := h.ingest.(IngestWithOptionsService); ok {
 			res, err = optSvc.IngestWithOptions(c.Request.Context(), fh.Filename, f, ingest.IngestOptions{
-				StripPDFHighlights: true,
+				StripPDFHighlights:    highlightsOpt == "reset",
+				PreservePDFHighlights: highlightsOpt == "preserve",
 			})
 		} else {
 			res, err = h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
@@ -150,10 +160,18 @@ func (h *bookHandler) uploadBook(c *gin.Context) {
 		return
 	}
 
-	// Only import embedded PDF highlights if the uploader explicitly opted to preserve them.
-	if h.pdfImporter != nil && strings.EqualFold(res.File.Format, "pdf") && highlightsOpt == "preserve" {
+	if strings.EqualFold(res.File.Format, "pdf") {
 		if user, ok := currentUser(c); ok {
-			_, _ = h.pdfImporter.ImportPDFHighlights(c.Request.Context(), user.ID, res.Book.ID)
+			switch highlightsOpt {
+			case "preserve":
+				if h.pdfImporter != nil {
+					_, _ = h.pdfImporter.ImportPDFHighlights(c.Request.Context(), user.ID, res.Book.ID)
+				}
+			case "reset":
+				if h.annotationDeleter != nil {
+					_, _ = h.annotationDeleter.DeleteAllAnnotations(c.Request.Context(), user.ID, res.Book.ID)
+				}
+			}
 		}
 	}
 

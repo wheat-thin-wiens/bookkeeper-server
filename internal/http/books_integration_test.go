@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -456,4 +457,272 @@ func TestEndToEndBooksAPI(t *testing.T) {
 		t.Fatalf("expected immutable original to remain in storage after catalog delete: %v", err)
 	}
 	_ = origFile.Close()
+}
+
+func buildHighlightedSamplePDF(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+
+	offsets := make([]int, 0, 5)
+	writeObj := func(num int, body string) {
+		offsets = append(offsets, buf.Len())
+		_, _ = fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+	}
+
+	writeObj(1, `<< /Type /Catalog /Pages 2 0 R >>`)
+	writeObj(2, `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`)
+	writeObj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 400] /Annots [4 0 R] >>`)
+	writeObj(4, `<< /Type /Annot /Subtype /Highlight /Rect [20 300 120 340] /C [1 1 0] /Contents (Important note) >>`)
+	writeObj(5, `<< /Title (Highlighted Book) /Author (Test Author) >>`)
+
+	xrefOffset := buf.Len()
+	_, _ = fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, off := range offsets {
+		_, _ = fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+	}
+	_, _ = fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R /Info 5 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefOffset)
+	return buf.Bytes()
+}
+
+func multipartUploadWithHighlights(t *testing.T, filename string, content []byte, highlights string) (*http.Request, error) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(content); err != nil {
+		return nil, err
+	}
+	if highlights != "" {
+		if err := mw.WriteField("highlights", highlights); err != nil {
+			return nil, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req, nil
+}
+
+func countLibraryFiles(t *testing.T, libDir string) int {
+	t.Helper()
+	n := 0
+	if err := filepath.WalkDir(libDir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkDir(%q): %v", libDir, err)
+	}
+	return n
+}
+
+func TestTwoStepHighlightUploadNoDuplicateBook(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	setupEnv := func(t *testing.T) (*gin.Engine, *storage.LocalStore, string, func(*http.Request) *httptest.ResponseRecorder) {
+		t.Helper()
+		pool := testutil.NewTestDB(t)
+		dir := t.TempDir()
+		libDir := filepath.Join(dir, "library")
+		store, err := storage.NewLocalStore(libDir, filepath.Join(dir, "derived"))
+		if err != nil {
+			t.Fatalf("NewLocalStore: %v", err)
+		}
+
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		authSvc := auth.NewService(pool)
+		catSvc := catalog.NewService(pool)
+		ingSvc := ingest.NewService(store, catSvc)
+		readSvc := reading.NewService(pool).WithPDFImporter(catSvc, store, logger)
+
+		router := apphttp.NewRouter(apphttp.Dependencies{
+			Logger:  logger,
+			DB:      pool,
+			Auth:    authSvc,
+			Catalog: catSvc,
+			Ingest:  ingSvc,
+			Reading: readSvc,
+			Store:   store,
+		})
+
+		setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123"}`))
+		setupReq.Header.Set("Content-Type", "application/json")
+		setupRec := httptest.NewRecorder()
+		router.ServeHTTP(setupRec, setupReq)
+		if setupRec.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/auth/setup = %d, want 201", setupRec.Code)
+		}
+		var sessionCookie *http.Cookie
+		for _, c := range setupRec.Result().Cookies() {
+			if c.Name == "bookkeeper_session" {
+				sessionCookie = c
+			}
+		}
+		if sessionCookie == nil {
+			t.Fatalf("missing session cookie")
+		}
+		doAuthed := func(req *http.Request) *httptest.ResponseRecorder {
+			req.AddCookie(sessionCookie)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec
+		}
+		return router, store, libDir, doAuthed
+	}
+
+	pdfBytes := buildHighlightedSamplePDF(t)
+
+	t.Run("upload without highlights then upload with highlights=reset", func(t *testing.T) {
+		_, store, libDir, doAuthed := setupEnv(t)
+
+		req1, err := multipartUploadWithHighlights(t, "highlighted.pdf", pdfBytes, "")
+		if err != nil {
+			t.Fatalf("multipartUploadWithHighlights(1): %v", err)
+		}
+		rec1 := doAuthed(req1)
+		if rec1.Code != http.StatusCreated {
+			t.Fatalf("first upload = %d, want 201; body=%s", rec1.Code, rec1.Body.String())
+		}
+		var res1 ingest.Result
+		if err := json.Unmarshal(rec1.Body.Bytes(), &res1); err != nil {
+			t.Fatalf("unmarshal res1: %v", err)
+		}
+		if res1.Duplicate || res1.EmbeddedHighlightCount != 1 {
+			t.Fatalf("res1 = (dup=%v, highlights=%d), want (false, 1)", res1.Duplicate, res1.EmbeddedHighlightCount)
+		}
+
+		req2, err := multipartUploadWithHighlights(t, "highlighted.pdf", pdfBytes, "reset")
+		if err != nil {
+			t.Fatalf("multipartUploadWithHighlights(2): %v", err)
+		}
+		rec2 := doAuthed(req2)
+		if rec2.Code != http.StatusCreated && rec2.Code != http.StatusOK {
+			t.Fatalf("second upload(reset) = %d, want 2xx; body=%s", rec2.Code, rec2.Body.String())
+		}
+		var res2 ingest.Result
+		if err := json.Unmarshal(rec2.Body.Bytes(), &res2); err != nil {
+			t.Fatalf("unmarshal res2: %v", err)
+		}
+		if res2.Duplicate {
+			t.Errorf("res2.Duplicate = true, want false")
+		}
+		if res2.Book.ID != res1.Book.ID {
+			t.Errorf("res2.Book.ID = %v, want %v (duplicate book created)", res2.Book.ID, res1.Book.ID)
+		}
+		if res2.EmbeddedHighlightCount != 0 {
+			t.Errorf("res2.EmbeddedHighlightCount = %d, want 0", res2.EmbeddedHighlightCount)
+		}
+		if res2.File.SHA256 == res1.File.SHA256 {
+			t.Errorf("expected reset upload to strip PDF and update SHA-256")
+		}
+
+		// Assert only 1 book in DB
+		listRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books", nil))
+		var list catalog.ListBooksResult
+		if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("unmarshal list: %v", err)
+		}
+		if list.Total != 1 || len(list.Items) != 1 {
+			t.Fatalf("list books = (total=%d, len=%d), want (1, 1)", list.Total, len(list.Items))
+		}
+
+		// Assert only 1 file in library directory and 0 embedded highlights
+		if n := countLibraryFiles(t, libDir); n != 1 {
+			t.Errorf("library directory file count = %d, want 1", n)
+		}
+		f, err := store.OpenOriginal(context.Background(), res2.File.StorageKey)
+		if err != nil {
+			t.Fatalf("OpenOriginal: %v", err)
+		}
+		defer func() { _ = f.Close() }()
+		if c := ingest.CountPDFHighlights(context.Background(), f); c != 0 {
+			t.Errorf("CountPDFHighlights(stored) = %d, want 0", c)
+		}
+
+		// Assert 0 annotations in DB
+		annRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books/"+res1.Book.ID.String()+"/annotations", nil))
+		var anns struct {
+			Items []reading.Annotation `json:"items"`
+		}
+		if err := json.Unmarshal(annRec.Body.Bytes(), &anns); err != nil {
+			t.Fatalf("unmarshal annotations: %v", err)
+		}
+		if len(anns.Items) != 0 {
+			t.Errorf("annotations = %d, want 0", len(anns.Items))
+		}
+	})
+
+	t.Run("upload without highlights then upload with highlights=preserve", func(t *testing.T) {
+		_, _, libDir, doAuthed := setupEnv(t)
+
+		req1, err := multipartUploadWithHighlights(t, "highlighted.pdf", pdfBytes, "")
+		if err != nil {
+			t.Fatalf("multipartUploadWithHighlights(1): %v", err)
+		}
+		rec1 := doAuthed(req1)
+		if rec1.Code != http.StatusCreated {
+			t.Fatalf("first upload = %d, want 201; body=%s", rec1.Code, rec1.Body.String())
+		}
+		var res1 ingest.Result
+		if err := json.Unmarshal(rec1.Body.Bytes(), &res1); err != nil {
+			t.Fatalf("unmarshal res1: %v", err)
+		}
+
+		req2, err := multipartUploadWithHighlights(t, "highlighted.pdf", pdfBytes, "preserve")
+		if err != nil {
+			t.Fatalf("multipartUploadWithHighlights(2): %v", err)
+		}
+		rec2 := doAuthed(req2)
+		if rec2.Code != http.StatusCreated && rec2.Code != http.StatusOK {
+			t.Fatalf("second upload(preserve) = %d, want 2xx; body=%s", rec2.Code, rec2.Body.String())
+		}
+		var res2 ingest.Result
+		if err := json.Unmarshal(rec2.Body.Bytes(), &res2); err != nil {
+			t.Fatalf("unmarshal res2: %v", err)
+		}
+		if res2.Duplicate {
+			t.Errorf("res2.Duplicate = true, want false")
+		}
+		if res2.Book.ID != res1.Book.ID {
+			t.Errorf("res2.Book.ID = %v, want %v (duplicate book created)", res2.Book.ID, res1.Book.ID)
+		}
+		if res2.File.SHA256 != res1.File.SHA256 {
+			t.Errorf("res2.File.SHA256 = %s, want %s", res2.File.SHA256, res1.File.SHA256)
+		}
+
+		// Assert only 1 book in DB and 1 file on disk
+		listRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books", nil))
+		var list catalog.ListBooksResult
+		if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("unmarshal list: %v", err)
+		}
+		if list.Total != 1 || len(list.Items) != 1 {
+			t.Fatalf("list books = (total=%d, len=%d), want (1, 1)", list.Total, len(list.Items))
+		}
+		if n := countLibraryFiles(t, libDir); n != 1 {
+			t.Errorf("library directory file count = %d, want 1", n)
+		}
+
+		// Assert embedded highlight was imported once
+		annRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books/"+res1.Book.ID.String()+"/annotations", nil))
+		var anns struct {
+			Items []reading.Annotation `json:"items"`
+		}
+		if err := json.Unmarshal(annRec.Body.Bytes(), &anns); err != nil {
+			t.Fatalf("unmarshal annotations: %v", err)
+		}
+		if len(anns.Items) != 1 {
+			t.Errorf("annotations = %d, want 1", len(anns.Items))
+		}
+	})
 }

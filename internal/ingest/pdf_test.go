@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -149,4 +150,117 @@ func TestIngestWithOptionsStripPDFHighlights(t *testing.T) {
 	if count := CountPDFHighlights(ctx, stored); count != 0 {
 		t.Errorf("CountPDFHighlights(stored) = %d, want 0", count)
 	}
+}
+
+func countFilesInDir(t *testing.T, root string) int {
+	t.Helper()
+	count := 0
+	if err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			count++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkDir(%q): %v", root, err)
+	}
+	return count
+}
+
+func TestTwoStepPDFHighlightResetAndPreserveNoDuplicate(t *testing.T) {
+	ctx := context.Background()
+	pdfBytes := buildHighlightedTestPDF(t)
+
+	t.Run("initial upload then reset strips in place without creating a second book", func(t *testing.T) {
+		dir := t.TempDir()
+		libDir := filepath.Join(dir, "library")
+		store, err := storage.NewLocalStore(libDir, filepath.Join(dir, "derived"))
+		if err != nil {
+			t.Fatalf("NewLocalStore() error = %v", err)
+		}
+		cat := newMemCatalog()
+		svc := NewService(store, cat)
+
+		first, err := svc.Ingest(ctx, "highlighted.pdf", bytes.NewReader(pdfBytes))
+		if err != nil {
+			t.Fatalf("first Ingest() error = %v", err)
+		}
+		if first.Duplicate || first.EmbeddedHighlightCount != 1 {
+			t.Fatalf("first result = (dup=%v, highlights=%d), want (false, 1)", first.Duplicate, first.EmbeddedHighlightCount)
+		}
+
+		second, err := svc.IngestWithOptions(ctx, "highlighted.pdf", bytes.NewReader(pdfBytes), IngestOptions{
+			StripPDFHighlights: true,
+		})
+		if err != nil {
+			t.Fatalf("second IngestWithOptions(reset) error = %v", err)
+		}
+		if second.Duplicate {
+			t.Errorf("second Duplicate = true, want false")
+		}
+		if second.Book.ID != first.Book.ID {
+			t.Errorf("second Book.ID = %v, want %v (must not create duplicate book)", second.Book.ID, first.Book.ID)
+		}
+		if cat.created != 1 {
+			t.Errorf("catalog created = %d, want 1", cat.created)
+		}
+		if second.EmbeddedHighlightCount != 0 {
+			t.Errorf("second EmbeddedHighlightCount = %d, want 0", second.EmbeddedHighlightCount)
+		}
+		if second.File.SHA256 == first.File.SHA256 {
+			t.Errorf("expected cleaned file SHA-256 to differ from highlighted original")
+		}
+		if n := countFilesInDir(t, libDir); n != 1 {
+			t.Errorf("library dir file count = %d, want 1", n)
+		}
+
+		stored, err := store.OpenOriginal(ctx, second.File.StorageKey)
+		if err != nil {
+			t.Fatalf("OpenOriginal() error = %v", err)
+		}
+		defer func() { _ = stored.Close() }()
+		if c := CountPDFHighlights(ctx, stored); c != 0 {
+			t.Errorf("CountPDFHighlights(stored) = %d, want 0", c)
+		}
+	})
+
+	t.Run("initial upload then preserve keeps single book without creating a second book", func(t *testing.T) {
+		dir := t.TempDir()
+		libDir := filepath.Join(dir, "library")
+		store, err := storage.NewLocalStore(libDir, filepath.Join(dir, "derived"))
+		if err != nil {
+			t.Fatalf("NewLocalStore() error = %v", err)
+		}
+		cat := newMemCatalog()
+		svc := NewService(store, cat)
+
+		first, err := svc.Ingest(ctx, "highlighted.pdf", bytes.NewReader(pdfBytes))
+		if err != nil {
+			t.Fatalf("first Ingest() error = %v", err)
+		}
+
+		second, err := svc.IngestWithOptions(ctx, "highlighted.pdf", bytes.NewReader(pdfBytes), IngestOptions{
+			PreservePDFHighlights: true,
+		})
+		if err != nil {
+			t.Fatalf("second IngestWithOptions(preserve) error = %v", err)
+		}
+		if second.Duplicate {
+			t.Errorf("second Duplicate = true, want false")
+		}
+		if second.Book.ID != first.Book.ID {
+			t.Errorf("second Book.ID = %v, want %v", second.Book.ID, first.Book.ID)
+		}
+		if second.File.SHA256 != first.File.SHA256 {
+			t.Errorf("second File.SHA256 = %s, want %s", second.File.SHA256, first.File.SHA256)
+		}
+		if cat.created != 1 {
+			t.Errorf("catalog created = %d, want 1", cat.created)
+		}
+		if n := countFilesInDir(t, libDir); n != 1 {
+			t.Errorf("library dir file count = %d, want 1", n)
+		}
+	})
 }

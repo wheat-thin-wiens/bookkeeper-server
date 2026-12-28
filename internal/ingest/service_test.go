@@ -76,6 +76,25 @@ func (m *memCatalog) CreateBookFromIngest(_ context.Context, in catalog.IngestBo
 	return book, file, nil
 }
 
+func (m *memCatalog) ReplaceBookFileStorage(_ context.Context, bookID, fileID uuid.UUID, sha256Hex, storageKey string, sizeBytes int64) (catalog.BookFile, error) {
+	for oldSHA, entry := range m.bySHA {
+		if entry.book.ID == bookID && entry.file.ID == fileID {
+			delete(m.bySHA, oldSHA)
+			entry.file.SHA256 = sha256Hex
+			entry.file.StorageKey = storageKey
+			entry.file.SizeBytes = sizeBytes
+			for i := range entry.book.Files {
+				if entry.book.Files[i].ID == fileID {
+					entry.book.Files[i] = entry.file
+				}
+			}
+			m.bySHA[sha256Hex] = entry
+			return entry.file, nil
+		}
+	}
+	return catalog.BookFile{}, catalog.ErrNotFound
+}
+
 func buildTestEPUB(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
