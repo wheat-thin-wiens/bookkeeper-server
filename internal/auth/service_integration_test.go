@@ -112,4 +112,55 @@ func TestAuthServiceFlow(t *testing.T) {
 	if _, err := svc.AuthenticateBearer(ctx, createdTok.Token); !errors.Is(err, auth.ErrUnauthorized) {
 		t.Errorf("AuthenticateBearer after delete error = %v, want ErrUnauthorized", err)
 	}
+
+	// Admin user management: list, promote/demote, last-admin guard, password reset, delete
+	users, err := svc.ListUsers(ctx)
+	if err != nil || len(users) != 2 {
+		t.Fatalf("ListUsers() = (%d, %v), want 2", len(users), err)
+	}
+
+	// Cannot demote the sole remaining admin
+	userRole := auth.RoleUser
+	adminRole := auth.RoleAdmin
+	if _, err := svc.UpdateUser(ctx, sess.User.ID, auth.UpdateUserInput{Role: &userRole}); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Errorf("demoting sole admin error = %v, want ErrLastAdmin", err)
+	}
+
+	// Promote reader to admin, then demote back to user
+	promoted, err := svc.UpdateUser(ctx, reader.ID, auth.UpdateUserInput{Role: &adminRole})
+	if err != nil || !promoted.IsAdmin() {
+		t.Fatalf("promote reader = (%+v, %v), want admin", promoted, err)
+	}
+	demoted, err := svc.UpdateUser(ctx, reader.ID, auth.UpdateUserInput{Role: &userRole})
+	if err != nil || demoted.IsAdmin() {
+		t.Fatalf("demote reader = (%+v, %v), want user", demoted, err)
+	}
+
+	// Password reset revokes active sessions for target user
+	readerSess, err := svc.Login(ctx, "reader", "readerpass123")
+	if err != nil {
+		t.Fatalf("Login(reader): %v", err)
+	}
+	newPass := "newreaderpass456"
+	if _, err := svc.UpdateUser(ctx, reader.ID, auth.UpdateUserInput{Password: &newPass}); err != nil {
+		t.Fatalf("UpdateUser(password): %v", err)
+	}
+	if _, err := svc.AuthenticateSession(ctx, readerSess.Token); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Errorf("old session after password reset error = %v, want ErrUnauthorized", err)
+	}
+	if _, err := svc.Login(ctx, "reader", newPass); err != nil {
+		t.Errorf("Login(reader, newPass) error = %v", err)
+	}
+
+	// Cannot delete self, can delete another user
+	if err := svc.DeleteUser(ctx, sess.User.ID, sess.User.ID); !errors.Is(err, auth.ErrSelfDelete) {
+		t.Errorf("DeleteUser(self) error = %v, want ErrSelfDelete", err)
+	}
+	if err := svc.DeleteUser(ctx, sess.User.ID, reader.ID); err != nil {
+		t.Fatalf("DeleteUser(reader) error = %v", err)
+	}
+	usersAfter, err := svc.ListUsers(ctx)
+	if err != nil || len(usersAfter) != 1 {
+		t.Fatalf("ListUsers after delete = (%d, %v), want 1", len(usersAfter), err)
+	}
 }

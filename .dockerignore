@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+creds.txt
+next.txt
+test.sh
+data/
+bin/
+bookkeeper-server
+*.test
+coverage.out

@@ -13,19 +13,22 @@ import (
 )
 
 const createAnnotation = `-- name: CreateAnnotation :one
-INSERT INTO annotations (user_id, book_id, location, page, quote, note, color)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, user_id, book_id, location, page, quote, note, color, created_at, updated_at
+INSERT INTO annotations (user_id, book_id, location, page, quote, note, color, position, source, external_ref)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, user_id, book_id, location, page, quote, note, color, created_at, updated_at, position, source, external_ref
 `
 
 type CreateAnnotationParams struct {
-	UserID   uuid.UUID
-	BookID   uuid.UUID
-	Location string
-	Page     *int32
-	Quote    *string
-	Note     *string
-	Color    string
+	UserID      uuid.UUID
+	BookID      uuid.UUID
+	Location    string
+	Page        *int32
+	Quote       *string
+	Note        *string
+	Color       string
+	Position    []byte
+	Source      string
+	ExternalRef *string
 }
 
 func (q *Queries) CreateAnnotation(ctx context.Context, arg CreateAnnotationParams) (Annotation, error) {
@@ -37,6 +40,9 @@ func (q *Queries) CreateAnnotation(ctx context.Context, arg CreateAnnotationPara
 		arg.Quote,
 		arg.Note,
 		arg.Color,
+		arg.Position,
+		arg.Source,
+		arg.ExternalRef,
 	)
 	var i Annotation
 	err := row.Scan(
@@ -50,6 +56,9 @@ func (q *Queries) CreateAnnotation(ctx context.Context, arg CreateAnnotationPara
 		&i.Color,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Position,
+		&i.Source,
+		&i.ExternalRef,
 	)
 	return i, err
 }
@@ -87,6 +96,24 @@ func (q *Queries) CreateBookmark(ctx context.Context, arg CreateBookmarkParams) 
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const deleteAllBookAnnotations = `-- name: DeleteAllBookAnnotations :execrows
+DELETE FROM annotations
+WHERE user_id = $1 AND book_id = $2
+`
+
+type DeleteAllBookAnnotationsParams struct {
+	UserID uuid.UUID
+	BookID uuid.UUID
+}
+
+func (q *Queries) DeleteAllBookAnnotations(ctx context.Context, arg DeleteAllBookAnnotationsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAllBookAnnotations, arg.UserID, arg.BookID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteAnnotation = `-- name: DeleteAnnotation :execrows
@@ -128,7 +155,7 @@ func (q *Queries) DeleteBookmark(ctx context.Context, arg DeleteBookmarkParams) 
 }
 
 const getAnnotation = `-- name: GetAnnotation :one
-SELECT id, user_id, book_id, location, page, quote, note, color, created_at, updated_at FROM annotations
+SELECT id, user_id, book_id, location, page, quote, note, color, created_at, updated_at, position, source, external_ref FROM annotations
 WHERE id = $1 AND user_id = $2 AND book_id = $3
 `
 
@@ -152,6 +179,9 @@ func (q *Queries) GetAnnotation(ctx context.Context, arg GetAnnotationParams) (A
 		&i.Color,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Position,
+		&i.Source,
+		&i.ExternalRef,
 	)
 	return i, err
 }
@@ -183,10 +213,86 @@ func (q *Queries) GetReadingProgress(ctx context.Context, arg GetReadingProgress
 	return i, err
 }
 
+const hasAnnotationImport = `-- name: HasAnnotationImport :one
+SELECT EXISTS (
+    SELECT 1 FROM annotation_imports
+    WHERE user_id = $1 AND book_id = $2 AND file_sha256 = $3
+)
+`
+
+type HasAnnotationImportParams struct {
+	UserID     uuid.UUID
+	BookID     uuid.UUID
+	FileSha256 string
+}
+
+func (q *Queries) HasAnnotationImport(ctx context.Context, arg HasAnnotationImportParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAnnotationImport, arg.UserID, arg.BookID, arg.FileSha256)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const importAnnotation = `-- name: ImportAnnotation :one
+INSERT INTO annotations (user_id, book_id, location, page, quote, note, color, position, source, external_ref)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pdf_import', $9)
+ON CONFLICT (user_id, book_id, external_ref) WHERE external_ref IS NOT NULL
+DO UPDATE SET
+    quote = COALESCE(annotations.quote, EXCLUDED.quote),
+    updated_at = CASE
+        WHEN annotations.quote IS NULL AND EXCLUDED.quote IS NOT NULL THEN now()
+        ELSE annotations.updated_at
+    END
+RETURNING id, user_id, book_id, location, page, quote, note, color, created_at, updated_at, position, source, external_ref
+`
+
+type ImportAnnotationParams struct {
+	UserID      uuid.UUID
+	BookID      uuid.UUID
+	Location    string
+	Page        *int32
+	Quote       *string
+	Note        *string
+	Color       string
+	Position    []byte
+	ExternalRef *string
+}
+
+func (q *Queries) ImportAnnotation(ctx context.Context, arg ImportAnnotationParams) (Annotation, error) {
+	row := q.db.QueryRow(ctx, importAnnotation,
+		arg.UserID,
+		arg.BookID,
+		arg.Location,
+		arg.Page,
+		arg.Quote,
+		arg.Note,
+		arg.Color,
+		arg.Position,
+		arg.ExternalRef,
+	)
+	var i Annotation
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.BookID,
+		&i.Location,
+		&i.Page,
+		&i.Quote,
+		&i.Note,
+		&i.Color,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Position,
+		&i.Source,
+		&i.ExternalRef,
+	)
+	return i, err
+}
+
 const listAnnotations = `-- name: ListAnnotations :many
-SELECT id, user_id, book_id, location, page, quote, note, color, created_at, updated_at FROM annotations
+SELECT id, user_id, book_id, location, page, quote, note, color, created_at, updated_at, position, source, external_ref FROM annotations
 WHERE user_id = $1 AND book_id = $2
-ORDER BY created_at DESC
+ORDER BY page ASC NULLS LAST, created_at DESC
 `
 
 type ListAnnotationsParams struct {
@@ -214,6 +320,9 @@ func (q *Queries) ListAnnotations(ctx context.Context, arg ListAnnotationsParams
 			&i.Color,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Position,
+			&i.Source,
+			&i.ExternalRef,
 		); err != nil {
 			return nil, err
 		}
@@ -307,24 +416,51 @@ func (q *Queries) ListUserReadingProgress(ctx context.Context, arg ListUserReadi
 	return items, nil
 }
 
+const recordAnnotationImport = `-- name: RecordAnnotationImport :exec
+INSERT INTO annotation_imports (user_id, book_id, file_sha256, imported_count, imported_at)
+VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (user_id, book_id, file_sha256) DO UPDATE SET
+    imported_count = EXCLUDED.imported_count,
+    imported_at = now()
+`
+
+type RecordAnnotationImportParams struct {
+	UserID        uuid.UUID
+	BookID        uuid.UUID
+	FileSha256    string
+	ImportedCount int32
+}
+
+func (q *Queries) RecordAnnotationImport(ctx context.Context, arg RecordAnnotationImportParams) error {
+	_, err := q.db.Exec(ctx, recordAnnotationImport,
+		arg.UserID,
+		arg.BookID,
+		arg.FileSha256,
+		arg.ImportedCount,
+	)
+	return err
+}
+
 const updateAnnotation = `-- name: UpdateAnnotation :one
 UPDATE annotations
 SET
     quote = $4,
     note = $5,
     color = $6,
+    position = $7,
     updated_at = now()
 WHERE id = $1 AND user_id = $2 AND book_id = $3
-RETURNING id, user_id, book_id, location, page, quote, note, color, created_at, updated_at
+RETURNING id, user_id, book_id, location, page, quote, note, color, created_at, updated_at, position, source, external_ref
 `
 
 type UpdateAnnotationParams struct {
-	ID     uuid.UUID
-	UserID uuid.UUID
-	BookID uuid.UUID
-	Quote  *string
-	Note   *string
-	Color  string
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	BookID   uuid.UUID
+	Quote    *string
+	Note     *string
+	Color    string
+	Position []byte
 }
 
 func (q *Queries) UpdateAnnotation(ctx context.Context, arg UpdateAnnotationParams) (Annotation, error) {
@@ -335,6 +471,7 @@ func (q *Queries) UpdateAnnotation(ctx context.Context, arg UpdateAnnotationPara
 		arg.Quote,
 		arg.Note,
 		arg.Color,
+		arg.Position,
 	)
 	var i Annotation
 	err := row.Scan(
@@ -348,6 +485,9 @@ func (q *Queries) UpdateAnnotation(ctx context.Context, arg UpdateAnnotationPara
 		&i.Color,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Position,
+		&i.Source,
+		&i.ExternalRef,
 	)
 	return i, err
 }
@@ -371,7 +511,10 @@ ON CONFLICT (user_id, book_id) DO UPDATE SET
     page = EXCLUDED.page,
     progress = EXCLUDED.progress,
     status = EXCLUDED.status,
-    started_at = COALESCE(reading_progress.started_at, EXCLUDED.started_at),
+    started_at = CASE
+        WHEN EXCLUDED.status = 'unread' THEN NULL
+        ELSE COALESCE(reading_progress.started_at, EXCLUDED.started_at)
+    END,
     finished_at = CASE
         WHEN EXCLUDED.status = 'finished' THEN COALESCE(reading_progress.finished_at, EXCLUDED.finished_at, now())
         ELSE NULL

@@ -2,8 +2,10 @@ package reading
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/db"
+	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/storage"
 )
 
 const (
@@ -23,28 +28,43 @@ const (
 	pgForeignKeyCode       = "23503"
 )
 
+// BookFileLookup fetches a book and its files through the catalog domain service.
+type BookFileLookup interface {
+	GetBook(ctx context.Context, id uuid.UUID) (catalog.Book, error)
+}
+
 // Service manages per-user reading progress, bookmarks, and annotations.
 type Service struct {
+	pool    *pgxpool.Pool
 	queries *db.Queries
+	books   BookFileLookup
+	store   storage.Store
+	logger  *slog.Logger
 }
 
 // NewService constructs a reading Service backed by PostgreSQL.
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{
+		pool:    pool,
 		queries: db.New(pool),
+		logger:  slog.Default(),
 	}
+}
+
+// WithPDFImporter configures catalog + storage collaborators so existing PDF highlights
+// are automatically detected and imported on first access or explicit request.
+func (s *Service) WithPDFImporter(books BookFileLookup, store storage.Store, logger *slog.Logger) *Service {
+	s.books = books
+	s.store = store
+	if logger != nil {
+		s.logger = logger
+	}
+	return s
 }
 
 // UpsertProgress creates or updates a user's reading progress for a book.
 func (s *Service) UpsertProgress(ctx context.Context, userID, bookID uuid.UUID, in UpsertProgressInput) (Progress, error) {
-	loc, err := normalizeLocation(in.Location, in.Page)
-	if err != nil {
-		return Progress{}, err
-	}
-	if in.Progress < 0 || in.Progress > 1 {
-		return Progress{}, fmt.Errorf("%w: progress must be between 0 and 1", ErrInvalidInput)
-	}
-	status, err := resolveStatus(in.Status, in.Progress)
+	loc, page, progress, status, err := normalizeProgressInput(in)
 	if err != nil {
 		return Progress{}, err
 	}
@@ -63,8 +83,8 @@ func (s *Service) UpsertProgress(ctx context.Context, userID, bookID uuid.UUID, 
 		UserID:     userID,
 		BookID:     bookID,
 		Location:   loc,
-		Page:       in.Page,
-		Progress:   in.Progress,
+		Page:       page,
+		Progress:   progress,
 		Status:     status,
 		StartedAt:  startedAt,
 		FinishedAt: finishedAt,
@@ -74,6 +94,42 @@ func (s *Service) UpsertProgress(ctx context.Context, userID, bookID uuid.UUID, 
 	}
 
 	return mapProgress(row), nil
+}
+
+func normalizeProgressInput(in UpsertProgressInput) (loc string, page *int32, progress float32, status string, err error) {
+	if in.Progress < 0 || in.Progress > 1 {
+		return "", nil, 0, "", fmt.Errorf("%w: progress must be between 0 and 1", ErrInvalidInput)
+	}
+
+	rawStatus := strings.ToLower(strings.TrimSpace(in.Status))
+	status, err = resolveStatus(rawStatus, in.Progress)
+	if err != nil {
+		return "", nil, 0, "", err
+	}
+
+	// Explicit "unread" resets progress, location, and page cleanly.
+	if rawStatus == StatusUnread {
+		return "", nil, 0, StatusUnread, nil
+	}
+
+	// Explicit "finished" does not require location or page, though if provided they are normalized.
+	if rawStatus == StatusFinished {
+		if in.Page != nil && *in.Page < 1 {
+			return "", nil, 0, "", fmt.Errorf("%w: page must be >= 1", ErrInvalidInput)
+		}
+		loc = strings.TrimSpace(in.Location)
+		if loc == "" && in.Page != nil {
+			loc = "page:" + strconv.Itoa(int(*in.Page))
+		}
+		return loc, in.Page, in.Progress, StatusFinished, nil
+	}
+
+	// Status is "reading" or omitted: location or page is required.
+	loc, err = normalizeLocation(in.Location, in.Page)
+	if err != nil {
+		return "", nil, 0, "", err
+	}
+	return loc, in.Page, in.Progress, status, nil
 }
 
 // GetProgress fetches a user's reading progress for a specific book.
@@ -181,8 +237,14 @@ func (s *Service) CreateAnnotation(ctx context.Context, userID, bookID uuid.UUID
 
 	quote := trimOptional(in.Quote)
 	note := trimOptional(in.Note)
-	if quote == nil && note == nil {
-		return Annotation{}, fmt.Errorf("%w: at least one of quote or note is required", ErrInvalidInput)
+	hasVisualRects := in.Position != nil && len(in.Position.Rects) > 0
+	if quote == nil && note == nil && !hasVisualRects {
+		return Annotation{}, fmt.Errorf("%w: at least one of quote, note, or position rects is required", ErrInvalidInput)
+	}
+
+	posBytes, err := marshalPosition(in.Position)
+	if err != nil {
+		return Annotation{}, err
 	}
 
 	color := strings.ToLower(strings.TrimSpace(in.Color))
@@ -191,13 +253,16 @@ func (s *Service) CreateAnnotation(ctx context.Context, userID, bookID uuid.UUID
 	}
 
 	row, err := s.queries.CreateAnnotation(ctx, db.CreateAnnotationParams{
-		UserID:   userID,
-		BookID:   bookID,
-		Location: loc,
-		Page:     in.Page,
-		Quote:    quote,
-		Note:     note,
-		Color:    color,
+		UserID:      userID,
+		BookID:      bookID,
+		Location:    loc,
+		Page:        in.Page,
+		Quote:       quote,
+		Note:        note,
+		Color:       color,
+		Position:    posBytes,
+		Source:      SourceUser,
+		ExternalRef: nil,
 	})
 	if err != nil {
 		return Annotation{}, mapDBError("create annotation", err)
@@ -206,6 +271,7 @@ func (s *Service) CreateAnnotation(ctx context.Context, userID, bookID uuid.UUID
 }
 
 // ListAnnotations returns all annotations for a user in a book.
+// New users start clean by default; embedded PDF highlights are only imported on explicit request.
 func (s *Service) ListAnnotations(ctx context.Context, userID, bookID uuid.UUID) ([]Annotation, error) {
 	rows, err := s.queries.ListAnnotations(ctx, db.ListAnnotationsParams{
 		UserID: userID,
@@ -220,6 +286,123 @@ func (s *Service) ListAnnotations(ctx context.Context, userID, bookID uuid.UUID)
 		items = append(items, mapAnnotation(r))
 	}
 	return items, nil
+}
+
+// ImportPDFHighlights scans a book's PDF file(s) for embedded highlights and imports any
+// that do not already exist for userID (idempotent via external_ref).
+func (s *Service) ImportPDFHighlights(ctx context.Context, userID, bookID uuid.UUID) (ImportPDFResult, error) {
+	if s.books == nil || s.store == nil {
+		return ImportPDFResult{}, fmt.Errorf("reading: pdf importer not configured")
+	}
+
+	imported, err := s.importPDFHighlights(ctx, userID, bookID, true)
+	if err != nil {
+		if errors.Is(err, catalog.ErrNotFound) {
+			return ImportPDFResult{}, ErrNotFound
+		}
+		return ImportPDFResult{}, err
+	}
+
+	rows, err := s.queries.ListAnnotations(ctx, db.ListAnnotationsParams{
+		UserID: userID,
+		BookID: bookID,
+	})
+	if err != nil {
+		return ImportPDFResult{}, fmt.Errorf("reading: list annotations after import: %w", err)
+	}
+	items := make([]Annotation, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, mapAnnotation(r))
+	}
+
+	return ImportPDFResult{
+		Imported: imported,
+		Items:    items,
+	}, nil
+}
+
+func (s *Service) importPDFHighlights(ctx context.Context, userID, bookID uuid.UUID, force bool) (int, error) {
+	book, err := s.books.GetBook(ctx, bookID)
+	if err != nil {
+		return 0, err
+	}
+
+	totalImported := 0
+	for _, f := range book.Files {
+		if !strings.EqualFold(f.Format, "pdf") {
+			continue
+		}
+
+		if !force {
+			alreadyScanned, err := s.queries.HasAnnotationImport(ctx, db.HasAnnotationImportParams{
+				UserID:     userID,
+				BookID:     bookID,
+				FileSha256: f.SHA256,
+			})
+			if err != nil {
+				return totalImported, fmt.Errorf("reading: check annotation import: %w", err)
+			}
+			if alreadyScanned {
+				continue
+			}
+		}
+
+		pdfFile, err := s.store.OpenOriginal(ctx, f.StorageKey)
+		if err != nil {
+			return totalImported, fmt.Errorf("reading: open pdf for highlight scan: %w", err)
+		}
+		highlights, extractErr := ingest.ExtractPDFHighlights(ctx, pdfFile)
+		_ = pdfFile.Close()
+		if extractErr != nil {
+			return totalImported, fmt.Errorf("reading: extract pdf highlights: %w", extractErr)
+		}
+
+		importedForFile := 0
+		for _, h := range highlights {
+			rects := make([]Rect, 0, len(h.Rects))
+			for _, r := range h.Rects {
+				rects = append(rects, Rect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height})
+			}
+			posBytes, err := marshalPosition(&AnnotationPosition{Rects: rects})
+			if err != nil {
+				continue
+			}
+			page := h.Page
+			ref := h.ExternalRef
+			_, err = s.queries.ImportAnnotation(ctx, db.ImportAnnotationParams{
+				UserID:      userID,
+				BookID:      bookID,
+				Location:    "page:" + strconv.Itoa(int(page)),
+				Page:        &page,
+				Quote:       h.Quote,
+				Note:        h.Note,
+				Color:       h.Color,
+				Position:    posBytes,
+				ExternalRef: &ref,
+			})
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					// Already imported (deduplicated by external_ref)
+					continue
+				}
+				return totalImported, fmt.Errorf("reading: import annotation: %w", err)
+			}
+			importedForFile++
+		}
+
+		if err := s.queries.RecordAnnotationImport(ctx, db.RecordAnnotationImportParams{
+			UserID:        userID,
+			BookID:        bookID,
+			FileSha256:    f.SHA256,
+			ImportedCount: int32(importedForFile),
+		}); err != nil {
+			return totalImported, fmt.Errorf("reading: record annotation import: %w", err)
+		}
+
+		totalImported += importedForFile
+	}
+
+	return totalImported, nil
 }
 
 // UpdateAnnotation edits an existing annotation owned by userID in bookID.
@@ -244,8 +427,19 @@ func (s *Service) UpdateAnnotation(ctx context.Context, userID, bookID, annotati
 	if in.Note != nil {
 		note = trimOptional(in.Note)
 	}
-	if quote == nil && note == nil {
-		return Annotation{}, fmt.Errorf("%w: at least one of quote or note is required", ErrInvalidInput)
+
+	posBytes := existing.Position
+	if in.Position != nil {
+		var err error
+		posBytes, err = marshalPosition(in.Position)
+		if err != nil {
+			return Annotation{}, err
+		}
+	}
+
+	hasVisualRects := len(posBytes) > 0 && string(posBytes) != "null"
+	if quote == nil && note == nil && !hasVisualRects {
+		return Annotation{}, fmt.Errorf("%w: at least one of quote, note, or position rects is required", ErrInvalidInput)
 	}
 
 	color := existing.Color
@@ -258,12 +452,13 @@ func (s *Service) UpdateAnnotation(ctx context.Context, userID, bookID, annotati
 	}
 
 	row, err := s.queries.UpdateAnnotation(ctx, db.UpdateAnnotationParams{
-		ID:     annotationID,
-		UserID: userID,
-		BookID: bookID,
-		Quote:  quote,
-		Note:   note,
-		Color:  color,
+		ID:       annotationID,
+		UserID:   userID,
+		BookID:   bookID,
+		Quote:    quote,
+		Note:     note,
+		Color:    color,
+		Position: posBytes,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -288,6 +483,45 @@ func (s *Service) DeleteAnnotation(ctx context.Context, userID, bookID, annotati
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteAllAnnotations deletes all annotations owned by userID for bookID.
+func (s *Service) DeleteAllAnnotations(ctx context.Context, userID, bookID uuid.UUID) (int64, error) {
+	rows, err := s.queries.DeleteAllBookAnnotations(ctx, db.DeleteAllBookAnnotationsParams{
+		UserID: userID,
+		BookID: bookID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reading: delete all annotations: %w", err)
+	}
+	return rows, nil
+}
+
+func marshalPosition(pos *AnnotationPosition) ([]byte, error) {
+	if pos == nil {
+		return nil, nil
+	}
+	for _, r := range pos.Rects {
+		if r.X < 0 || r.X > 1 || r.Y < 0 || r.Y > 1 || r.Width <= 0 || r.Height <= 0 {
+			return nil, fmt.Errorf("%w: position rects must use normalized 0..1 coordinates with positive width and height", ErrInvalidInput)
+		}
+	}
+	b, err := json.Marshal(pos)
+	if err != nil {
+		return nil, fmt.Errorf("reading: marshal position: %w", err)
+	}
+	return b, nil
+}
+
+func unmarshalPosition(raw []byte) *AnnotationPosition {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var pos AnnotationPosition
+	if err := json.Unmarshal(raw, &pos); err != nil {
+		return nil
+	}
+	return &pos
 }
 
 func normalizeLocation(raw string, page *int32) (string, error) {
@@ -360,6 +594,8 @@ func mapAnnotation(row db.Annotation) Annotation {
 		Quote:     row.Quote,
 		Note:      row.Note,
 		Color:     row.Color,
+		Position:  unmarshalPosition(row.Position),
+		Source:    row.Source,
 		CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt,
 	}

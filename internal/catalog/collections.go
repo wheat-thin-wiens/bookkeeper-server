@@ -413,6 +413,30 @@ func (s *Service) RemoveBookFromShelf(ctx context.Context, userID, shelfID, book
 	return nil
 }
 
+// ListBookShelves returns all shelves owned by userID that contain bookID.
+func (s *Service) ListBookShelves(ctx context.Context, userID, bookID uuid.UUID) ([]Shelf, error) {
+	rows, err := s.queries.ListBookShelvesForUser(ctx, db.ListBookShelvesForUserParams{
+		UserID: userID,
+		BookID: bookID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("catalog: list book shelves: %w", err)
+	}
+	items := make([]Shelf, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, Shelf{
+			ID:          r.ID,
+			UserID:      r.UserID,
+			Name:        r.Name,
+			Description: r.Description,
+			BookCount:   r.BookCount,
+			CreatedAt:   r.CreatedAt,
+			UpdatedAt:   r.UpdatedAt,
+		})
+	}
+	return items, nil
+}
+
 func (s *Service) hydrateBooks(ctx context.Context, rows []db.Book) ([]Book, error) {
 	items := make([]Book, 0, len(rows))
 	for _, row := range rows {

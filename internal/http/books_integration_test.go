@@ -302,6 +302,15 @@ func TestEndToEndBooksAPI(t *testing.T) {
 		t.Fatalf("If-None-Match GET %s = %d, want 304", fileURL, condRec.Code)
 	}
 
+	// 6b. Stream clean (annotation-stripped) derived PDF via ?clean=true
+	cleanRec := doAuthed(httptest.NewRequest(http.MethodGet, fileURL+"?clean=true", nil))
+	if cleanRec.Code != http.StatusOK {
+		t.Fatalf("GET %s?clean=true = %d, want 200", fileURL, cleanRec.Code)
+	}
+	if !bytes.HasPrefix(cleanRec.Body.Bytes(), []byte("%PDF-")) {
+		t.Errorf("clean PDF response did not start with %%PDF-")
+	}
+
 	// 7. Fetch extracted EPUB cover, then replace it via PUT /api/v1/books/:id/cover
 	coverURL := "/api/v1/books/" + first.Book.ID.String() + "/cover"
 	coverRec := doAuthed(httptest.NewRequest(http.MethodGet, coverURL, nil))

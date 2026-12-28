@@ -11,6 +11,9 @@ const (
 	StatusUnread   = "unread"
 	StatusReading  = "reading"
 	StatusFinished = "finished"
+
+	SourceUser      = "user"
+	SourcePDFImport = "pdf_import"
 )
 
 var (
@@ -59,32 +62,55 @@ type CreateBookmarkInput struct {
 	Label    *string `json:"label,omitempty"`
 }
 
+// Rect is a normalized 0..1 page-relative rectangle (top-left origin) for visual PDF highlights.
+type Rect struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+// AnnotationPosition holds the visual highlight geometry on a page.
+type AnnotationPosition struct {
+	Rects []Rect `json:"rects"`
+}
+
 // Annotation represents a highlight and/or note anchored to a location in a book.
 type Annotation struct {
-	ID        uuid.UUID `json:"id"`
-	UserID    uuid.UUID `json:"user_id"`
-	BookID    uuid.UUID `json:"book_id"`
-	Location  string    `json:"location"`
-	Page      *int32    `json:"page,omitempty"`
-	Quote     *string   `json:"quote,omitempty"`
-	Note      *string   `json:"note,omitempty"`
-	Color     string    `json:"color"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        uuid.UUID           `json:"id"`
+	UserID    uuid.UUID           `json:"user_id"`
+	BookID    uuid.UUID           `json:"book_id"`
+	Location  string              `json:"location"`
+	Page      *int32              `json:"page,omitempty"`
+	Quote     *string             `json:"quote,omitempty"`
+	Note      *string             `json:"note,omitempty"`
+	Color     string              `json:"color"`
+	Position  *AnnotationPosition `json:"position,omitempty"`
+	Source    string              `json:"source"`
+	CreatedAt time.Time           `json:"created_at"`
+	UpdatedAt time.Time           `json:"updated_at"`
 }
 
 // CreateAnnotationInput creates a new annotation.
 type CreateAnnotationInput struct {
-	Location string  `json:"location"`
-	Page     *int32  `json:"page,omitempty"`
-	Quote    *string `json:"quote,omitempty"`
-	Note     *string `json:"note,omitempty"`
-	Color    string  `json:"color,omitempty"`
+	Location string              `json:"location"`
+	Page     *int32              `json:"page,omitempty"`
+	Quote    *string             `json:"quote,omitempty"`
+	Note     *string             `json:"note,omitempty"`
+	Color    string              `json:"color,omitempty"`
+	Position *AnnotationPosition `json:"position,omitempty"`
 }
 
-// UpdateAnnotationInput updates an existing annotation's quote, note, or color.
+// UpdateAnnotationInput updates an existing annotation's quote, note, color, or position.
 type UpdateAnnotationInput struct {
-	Quote *string `json:"quote,omitempty"`
-	Note  *string `json:"note,omitempty"`
-	Color *string `json:"color,omitempty"`
+	Quote    *string             `json:"quote,omitempty"`
+	Note     *string             `json:"note,omitempty"`
+	Color    *string             `json:"color,omitempty"`
+	Position *AnnotationPosition `json:"position,omitempty"`
+}
+
+// ImportPDFResult reports the outcome of scanning a book's PDF for embedded highlights.
+type ImportPDFResult struct {
+	Imported int          `json:"imported"`
+	Items    []Annotation `json:"items"`
 }

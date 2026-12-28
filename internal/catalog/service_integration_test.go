@@ -252,6 +252,10 @@ func TestCatalogAuthorsTagsSeriesAndShelves(t *testing.T) {
 	if err != nil || len(shelfDetail.Books) != 1 || shelfDetail.Books[0].ID != b1.ID {
 		t.Fatalf("GetShelf(alice) = (%+v, %v), want 1 book (b1)", shelfDetail, err)
 	}
+	bookShelves, err := svc.ListBookShelves(ctx, aliceSess.User.ID, b1.ID)
+	if err != nil || len(bookShelves) != 1 || bookShelves[0].ID != shelf.ID {
+		t.Fatalf("ListBookShelves(alice, b1) = (%+v, %v), want [shelf]", bookShelves, err)
+	}
 
 	if err := svc.RemoveBookFromShelf(ctx, aliceSess.User.ID, shelf.ID, b1.ID); err != nil {
 		t.Fatalf("RemoveBookFromShelf(): %v", err)

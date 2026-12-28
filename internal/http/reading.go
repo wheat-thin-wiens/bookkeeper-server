@@ -23,10 +23,26 @@ type ReadingService interface {
 	ListAnnotations(ctx context.Context, userID, bookID uuid.UUID) ([]reading.Annotation, error)
 	UpdateAnnotation(ctx context.Context, userID, bookID, annotationID uuid.UUID, in reading.UpdateAnnotationInput) (reading.Annotation, error)
 	DeleteAnnotation(ctx context.Context, userID, bookID, annotationID uuid.UUID) error
+	DeleteAllAnnotations(ctx context.Context, userID, bookID uuid.UUID) (int64, error)
+}
+
+// ReadingListService is optionally implemented by ReadingService for personal reading queue management.
+type ReadingListService interface {
+	ListReadingList(ctx context.Context, userID uuid.UUID) ([]reading.ReadingListItem, error)
+	AddToReadingList(ctx context.Context, userID, bookID uuid.UUID) (reading.ReadingListItem, error)
+	RemoveFromReadingList(ctx context.Context, userID, bookID uuid.UUID) error
+	ReorderReadingList(ctx context.Context, userID uuid.UUID, bookIDs []uuid.UUID) ([]reading.ReadingListItem, error)
+}
+
+// PDFHighlightImporter is optionally implemented by ReadingService to import embedded PDF highlights.
+type PDFHighlightImporter interface {
+	ImportPDFHighlights(ctx context.Context, userID, bookID uuid.UUID) (reading.ImportPDFResult, error)
 }
 
 type readingHandler struct {
-	reading ReadingService
+	reading     ReadingService
+	readingList ReadingListService
+	importer    PDFHighlightImporter
 }
 
 func registerReadingRoutes(protected *gin.RouterGroup, deps Dependencies) {
@@ -35,8 +51,20 @@ func registerReadingRoutes(protected *gin.RouterGroup, deps Dependencies) {
 	}
 
 	h := &readingHandler{reading: deps.Reading}
+	if rl, ok := deps.Reading.(ReadingListService); ok {
+		h.readingList = rl
+	}
+	if imp, ok := deps.Reading.(PDFHighlightImporter); ok {
+		h.importer = imp
+	}
 
 	protected.GET("/reading/progress", h.listProgress)
+	if h.readingList != nil {
+		protected.GET("/reading/list", h.listReadingList)
+		protected.PUT("/reading/list/reorder", h.reorderReadingList)
+		protected.PUT("/reading/list/:bookId", h.addToReadingList)
+		protected.DELETE("/reading/list/:bookId", h.removeFromReadingList)
+	}
 
 	books := protected.Group("/books/:id")
 	books.GET("/progress", h.getProgress)
@@ -48,8 +76,12 @@ func registerReadingRoutes(protected *gin.RouterGroup, deps Dependencies) {
 
 	books.GET("/annotations", h.listAnnotations)
 	books.POST("/annotations", h.createAnnotation)
+	books.DELETE("/annotations", h.deleteAllAnnotations)
 	books.PATCH("/annotations/:annotationId", h.updateAnnotation)
 	books.DELETE("/annotations/:annotationId", h.deleteAnnotation)
+	if h.importer != nil {
+		books.POST("/annotations/import-pdf", h.importPDFHighlights)
+	}
 }
 
 func (h *readingHandler) listProgress(c *gin.Context) {
@@ -293,6 +325,115 @@ func (h *readingHandler) deleteAnnotation(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *readingHandler) deleteAllAnnotations(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	bookID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+
+	if _, err := h.reading.DeleteAllAnnotations(c.Request.Context(), user.ID, bookID); err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *readingHandler) importPDFHighlights(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	bookID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+
+	res, err := h.importer.ImportPDFHighlights(c.Request.Context(), user.ID, bookID)
+	if err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *readingHandler) listReadingList(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	items, err := h.readingList.ListReadingList(c.Request.Context(), user.ID)
+	if err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (h *readingHandler) addToReadingList(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	bookID, err := uuid.Parse(c.Param("bookId"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	item, err := h.readingList.AddToReadingList(c.Request.Context(), user.ID, bookID)
+	if err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (h *readingHandler) removeFromReadingList(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	bookID, err := uuid.Parse(c.Param("bookId"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	if err := h.readingList.RemoveFromReadingList(c.Request.Context(), user.ID, bookID); err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *readingHandler) reorderReadingList(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var in reading.ReorderReadingListInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	items, err := h.readingList.ReorderReadingList(c.Request.Context(), user.ID, in.BookIDs)
+	if err != nil {
+		writeReadingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
 func writeReadingError(c *gin.Context, err error) {

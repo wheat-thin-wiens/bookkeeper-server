@@ -15,10 +15,12 @@ type Querier interface {
 	AddBookAuthor(ctx context.Context, arg AddBookAuthorParams) error
 	AddBookTag(ctx context.Context, arg AddBookTagParams) error
 	AddBookToShelf(ctx context.Context, arg AddBookToShelfParams) error
+	AddToReadingList(ctx context.Context, arg AddToReadingListParams) (ReadingList, error)
 	ClaimNextJob(ctx context.Context) (Job, error)
 	ClearBookAuthors(ctx context.Context, bookID uuid.UUID) error
 	ClearBookTags(ctx context.Context, bookID uuid.UUID) error
 	CompleteJob(ctx context.Context, id uuid.UUID) error
+	CountAdmins(ctx context.Context) (int64, error)
 	CountBooks(ctx context.Context) (int64, error)
 	CountSearchBooks(ctx context.Context, query string) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
@@ -33,6 +35,7 @@ type Querier interface {
 	CreateShelf(ctx context.Context, arg CreateShelfParams) (Shelf, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) (int64, error)
+	DeleteAllBookAnnotations(ctx context.Context, arg DeleteAllBookAnnotationsParams) (int64, error)
 	DeleteAnnotation(ctx context.Context, arg DeleteAnnotationParams) (int64, error)
 	DeleteBook(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteBookmark(ctx context.Context, arg DeleteBookmarkParams) (int64, error)
@@ -40,6 +43,8 @@ type Querier interface {
 	DeleteSeries(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error
 	DeleteShelf(ctx context.Context, arg DeleteShelfParams) (int64, error)
+	DeleteUser(ctx context.Context, id uuid.UUID) (int64, error)
+	DeleteUserSessions(ctx context.Context, userID uuid.UUID) error
 	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Job, error)
 	FailJob(ctx context.Context, arg FailJobParams) error
 	FindAuthorByName(ctx context.Context, lower string) (Author, error)
@@ -57,10 +62,13 @@ type Querier interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByUsername(ctx context.Context, lower string) (User, error)
 	GetUserShelfByID(ctx context.Context, arg GetUserShelfByIDParams) (Shelf, error)
+	HasAnnotationImport(ctx context.Context, arg HasAnnotationImportParams) (bool, error)
+	ImportAnnotation(ctx context.Context, arg ImportAnnotationParams) (Annotation, error)
 	ListAnnotations(ctx context.Context, arg ListAnnotationsParams) ([]Annotation, error)
 	ListAuthors(ctx context.Context) ([]ListAuthorsRow, error)
 	ListBookAuthors(ctx context.Context, bookID uuid.UUID) ([]ListBookAuthorsRow, error)
 	ListBookFiles(ctx context.Context, bookID uuid.UUID) ([]BookFile, error)
+	ListBookShelvesForUser(ctx context.Context, arg ListBookShelvesForUserParams) ([]ListBookShelvesForUserRow, error)
 	ListBookTags(ctx context.Context, bookID uuid.UUID) ([]string, error)
 	ListBookmarks(ctx context.Context, arg ListBookmarksParams) ([]Bookmark, error)
 	ListBooks(ctx context.Context, arg ListBooksParams) ([]Book, error)
@@ -69,12 +77,16 @@ type Querier interface {
 	ListBooksByTag(ctx context.Context, tagID uuid.UUID) ([]Book, error)
 	ListBooksInShelf(ctx context.Context, shelfID uuid.UUID) ([]Book, error)
 	ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, error)
+	ListReadingList(ctx context.Context, userID uuid.UUID) ([]ReadingList, error)
 	ListSeries(ctx context.Context) ([]ListSeriesRow, error)
 	ListTags(ctx context.Context) ([]ListTagsRow, error)
 	ListUserAPITokens(ctx context.Context, userID uuid.UUID) ([]ListUserAPITokensRow, error)
 	ListUserReadingProgress(ctx context.Context, arg ListUserReadingProgressParams) ([]ReadingProgress, error)
 	ListUserShelves(ctx context.Context, userID uuid.UUID) ([]ListUserShelvesRow, error)
+	ListUsers(ctx context.Context) ([]User, error)
+	RecordAnnotationImport(ctx context.Context, arg RecordAnnotationImportParams) error
 	RemoveBookFromShelf(ctx context.Context, arg RemoveBookFromShelfParams) (int64, error)
+	RemoveFromReadingList(ctx context.Context, arg RemoveFromReadingListParams) (int64, error)
 	RequeueStaleJobs(ctx context.Context, lockedAt *time.Time) (int64, error)
 	RetryJob(ctx context.Context, arg RetryJobParams) error
 	SearchBooks(ctx context.Context, arg SearchBooksParams) ([]SearchBooksRow, error)
@@ -82,8 +94,11 @@ type Querier interface {
 	UpdateAnnotation(ctx context.Context, arg UpdateAnnotationParams) (Annotation, error)
 	UpdateBook(ctx context.Context, arg UpdateBookParams) (Book, error)
 	UpdateBookCoverPath(ctx context.Context, arg UpdateBookCoverPathParams) (Book, error)
+	UpdateReadingListPosition(ctx context.Context, arg UpdateReadingListPositionParams) error
 	UpdateSeries(ctx context.Context, arg UpdateSeriesParams) (Series, error)
 	UpdateShelf(ctx context.Context, arg UpdateShelfParams) (Shelf, error)
+	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (User, error)
+	UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (User, error)
 	UpsertReadingProgress(ctx context.Context, arg UpsertReadingProgressParams) (ReadingProgress, error)
 	UpsertTag(ctx context.Context, name string) (Tag, error)
 }

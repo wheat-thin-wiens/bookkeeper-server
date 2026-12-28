@@ -97,6 +97,64 @@ func (q *Queries) GetUserShelfByID(ctx context.Context, arg GetUserShelfByIDPara
 	return i, err
 }
 
+const listBookShelvesForUser = `-- name: ListBookShelvesForUser :many
+SELECT
+    s.id,
+    s.user_id,
+    s.name,
+    s.description,
+    s.created_at,
+    s.updated_at,
+    (SELECT COUNT(*) FROM shelf_books sb2 WHERE sb2.shelf_id = s.id) AS book_count
+FROM shelves s
+JOIN shelf_books sb ON sb.shelf_id = s.id
+WHERE s.user_id = $1 AND sb.book_id = $2
+ORDER BY lower(s.name) ASC, s.id ASC
+`
+
+type ListBookShelvesForUserParams struct {
+	UserID uuid.UUID
+	BookID uuid.UUID
+}
+
+type ListBookShelvesForUserRow struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	Name        string
+	Description *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	BookCount   int64
+}
+
+func (q *Queries) ListBookShelvesForUser(ctx context.Context, arg ListBookShelvesForUserParams) ([]ListBookShelvesForUserRow, error) {
+	rows, err := q.db.Query(ctx, listBookShelvesForUser, arg.UserID, arg.BookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBookShelvesForUserRow{}
+	for rows.Next() {
+		var i ListBookShelvesForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.BookCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBooksInShelf = `-- name: ListBooksInShelf :many
 SELECT b.id, b.title, b.subtitle, b.sort_title, b.description, b.publisher, b.published_date, b.language, b.isbn_10, b.isbn_13, b.series_id, b.series_index, b.cover_path, b.created_at, b.updated_at, b.search_vector
 FROM books b

@@ -24,9 +24,10 @@ type CatalogWriter interface {
 
 // Result describes the outcome of ingesting a book file.
 type Result struct {
-	Book      catalog.Book     `json:"book"`
-	File      catalog.BookFile `json:"file"`
-	Duplicate bool             `json:"duplicate"`
+	Book                   catalog.Book     `json:"book"`
+	File                   catalog.BookFile `json:"file"`
+	Duplicate              bool             `json:"duplicate"`
+	EmbeddedHighlightCount int              `json:"embedded_highlight_count"`
 }
 
 // Service coordinates hashing, deduplication, metadata extraction, storage, and catalog registration.
@@ -89,11 +90,15 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 	}
 
 	var meta ExtractedMetadata
+	var embeddedHighlights int
 	switch format {
 	case "epub":
 		meta = extractEPUBMetadata(tmpPath, filename)
 	case "pdf":
 		meta = extractPDFMetadata(ctx, tmpPath, filename)
+		if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr == nil {
+			embeddedHighlights = CountPDFHighlights(ctx, tmp)
+		}
 	default:
 		meta = ExtractedMetadata{Title: fallbackTitleFromFilename(filename)}
 	}
@@ -140,8 +145,9 @@ func (s *Service) Ingest(ctx context.Context, filename string, r io.Reader) (Res
 	}
 
 	return Result{
-		Book:      book,
-		File:      file,
-		Duplicate: false,
+		Book:                   book,
+		File:                   file,
+		Duplicate:              false,
+		EmbeddedHighlightCount: embeddedHighlights,
 	}, nil
 }

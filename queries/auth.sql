@@ -1,6 +1,14 @@
 -- name: CountUsers :one
 SELECT COUNT(*) FROM users;
 
+-- name: CountAdmins :one
+SELECT COUNT(*) FROM users
+WHERE role = 'admin';
+
+-- name: ListUsers :many
+SELECT * FROM users
+ORDER BY created_at ASC, id ASC;
+
 -- name: CreateUser :one
 INSERT INTO users (username, password_hash, role)
 VALUES ($1, $2, $3)
@@ -14,6 +22,26 @@ WHERE id = $1;
 SELECT * FROM users
 WHERE lower(username) = lower($1)
 LIMIT 1;
+
+-- name: UpdateUserRole :one
+UPDATE users
+SET role = $2, updated_at = now()
+WHERE id = $1
+RETURNING *;
+
+-- name: UpdateUserPassword :one
+UPDATE users
+SET password_hash = $2, updated_at = now()
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteUser :execrows
+DELETE FROM users
+WHERE id = $1;
+
+-- name: DeleteUserSessions :exec
+DELETE FROM sessions
+WHERE user_id = $1;
 
 -- name: CreateSession :one
 INSERT INTO sessions (user_id, token_hash, expires_at)

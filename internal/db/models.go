@@ -12,16 +12,27 @@ import (
 )
 
 type Annotation struct {
-	ID        uuid.UUID
-	UserID    uuid.UUID
-	BookID    uuid.UUID
-	Location  string
-	Page      *int32
-	Quote     *string
-	Note      *string
-	Color     string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	BookID      uuid.UUID
+	Location    string
+	Page        *int32
+	Quote       *string
+	Note        *string
+	Color       string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Position    []byte
+	Source      string
+	ExternalRef *string
+}
+
+type AnnotationImport struct {
+	UserID        uuid.UUID
+	BookID        uuid.UUID
+	FileSha256    string
+	ImportedCount int32
+	ImportedAt    time.Time
 }
 
 type ApiToken struct {
@@ -107,6 +118,13 @@ type Job struct {
 	DedupeKey   *string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+type ReadingList struct {
+	UserID   uuid.UUID
+	BookID   uuid.UUID
+	Position int32
+	AddedAt  time.Time
 }
 
 type ReadingProgress struct {

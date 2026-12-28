@@ -9,7 +9,7 @@ title: Bookkeeper Server Development Guide
 - Docker & Docker Compose (for local PostgreSQL 16)
 - `sqlc` (for regenerating `internal/db` after changing `migrations/` or `queries/`)
 - `golangci-lint` (for linting)
-- `poppler` (`pdftoppm`, optional—used to render page-1 cover thumbnails for PDFs; ingest still works if omitted)
+- `poppler` (`pdftoppm` and `pdftotext`, optional—used for PDF page-1 cover thumbnails and extracting highlighted quote text from embedded PDF highlights; ingest still works if omitted)
 
 ### 1. Start PostgreSQL
 `docker-compose.yml` maps host port `5433` (configurable via `POSTGRES_PORT`) to container port `5432` so it doesn't collide with a local Postgres install:

@@ -33,8 +33,16 @@ type AuthService interface {
 	DeleteAPIToken(ctx context.Context, userID, tokenID uuid.UUID) error
 }
 
+// AdminUserManager is optionally implemented by AuthService for listing, editing, and deleting users.
+type AdminUserManager interface {
+	ListUsers(ctx context.Context) ([]auth.User, error)
+	UpdateUser(ctx context.Context, targetID uuid.UUID, in auth.UpdateUserInput) (auth.User, error)
+	DeleteUser(ctx context.Context, actingUserID, targetID uuid.UUID) error
+}
+
 type authHandler struct {
 	auth         AuthService
+	adminUsers   AdminUserManager
 	cookieSecure bool
 }
 
@@ -46,6 +54,9 @@ func registerAuthRoutes(v1 *gin.RouterGroup, protected *gin.RouterGroup, deps De
 	h := &authHandler{
 		auth:         deps.Auth,
 		cookieSecure: deps.CookieSecure,
+	}
+	if am, ok := deps.Auth.(AdminUserManager); ok {
+		h.adminUsers = am
 	}
 
 	// Public auth routes
@@ -61,7 +72,14 @@ func registerAuthRoutes(v1 *gin.RouterGroup, protected *gin.RouterGroup, deps De
 	authed.GET("/tokens", h.listTokens)
 	authed.POST("/tokens", h.createToken)
 	authed.DELETE("/tokens/:id", h.deleteToken)
-	authed.POST("/users", requireAdmin(), h.createUser)
+
+	adminUsers := authed.Group("/users", requireAdmin())
+	adminUsers.POST("", h.createUser)
+	if h.adminUsers != nil {
+		adminUsers.GET("", h.listUsers)
+		adminUsers.PATCH("/:id", h.updateUser)
+		adminUsers.DELETE("/:id", h.deleteUser)
+	}
 }
 
 func requireAuth(authSvc AuthService) gin.HandlerFunc {
@@ -225,6 +243,56 @@ func (h *authHandler) createUser(c *gin.Context) {
 	c.JSON(http.StatusCreated, user)
 }
 
+func (h *authHandler) listUsers(c *gin.Context) {
+	users, err := h.adminUsers.ListUsers(c.Request.Context())
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": users})
+}
+
+func (h *authHandler) updateUser(c *gin.Context) {
+	targetID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid user id")
+		return
+	}
+
+	var req auth.UpdateUserInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	user, err := h.adminUsers.UpdateUser(c.Request.Context(), targetID, req)
+	if err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, user)
+}
+
+func (h *authHandler) deleteUser(c *gin.Context) {
+	actor, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	targetID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid user id")
+		return
+	}
+
+	if err := h.adminUsers.DeleteUser(c.Request.Context(), actor.ID, targetID); err != nil {
+		writeAuthError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (h *authHandler) listTokens(c *gin.Context) {
 	user, ok := currentUser(c)
 	if !ok {
@@ -301,7 +369,7 @@ func writeAuthError(c *gin.Context, err error) {
 		writeError(c, http.StatusUnauthorized, "invalid credentials")
 	case errors.Is(err, auth.ErrForbidden):
 		writeError(c, http.StatusForbidden, "forbidden")
-	case errors.Is(err, auth.ErrUsernameTaken), errors.Is(err, auth.ErrSetupComplete):
+	case errors.Is(err, auth.ErrUsernameTaken), errors.Is(err, auth.ErrSetupComplete), errors.Is(err, auth.ErrLastAdmin), errors.Is(err, auth.ErrSelfDelete):
 		writeError(c, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrInvalidInput):
 		writeError(c, http.StatusBadRequest, err.Error())

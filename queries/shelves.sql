@@ -47,3 +47,17 @@ FROM books b
 JOIN shelf_books sb ON sb.book_id = b.id
 WHERE sb.shelf_id = $1
 ORDER BY sb.position ASC, sb.added_at DESC, b.sort_title ASC;
+
+-- name: ListBookShelvesForUser :many
+SELECT
+    s.id,
+    s.user_id,
+    s.name,
+    s.description,
+    s.created_at,
+    s.updated_at,
+    (SELECT COUNT(*) FROM shelf_books sb2 WHERE sb2.shelf_id = s.id) AS book_count
+FROM shelves s
+JOIN shelf_books sb ON sb.shelf_id = s.id
+WHERE s.user_id = $1 AND sb.book_id = $2
+ORDER BY lower(s.name) ASC, s.id ASC;

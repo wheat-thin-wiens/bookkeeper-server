@@ -54,3 +54,82 @@ func TestResolveStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeProgressInput(t *testing.T) {
+	page12 := int32(12)
+	pageZero := int32(0)
+
+	t.Run("explicit unread allows empty location/page and resets fields", func(t *testing.T) {
+		loc, page, prog, status, err := normalizeProgressInput(UpsertProgressInput{
+			Status:   StatusUnread,
+			Progress: 0.4,
+			Location: "page:12",
+			Page:     &page12,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if loc != "" || page != nil || prog != 0 || status != StatusUnread {
+			t.Errorf("got (%q, %v, %v, %q), want (\"\", nil, 0, unread)", loc, page, prog, status)
+		}
+	})
+
+	t.Run("explicit finished allows empty location and page", func(t *testing.T) {
+		loc, page, prog, status, err := normalizeProgressInput(UpsertProgressInput{
+			Status:   StatusFinished,
+			Progress: 1,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if loc != "" || page != nil || prog != 1 || status != StatusFinished {
+			t.Errorf("got (%q, %v, %v, %q), want (\"\", nil, 1, finished)", loc, page, prog, status)
+		}
+	})
+
+	t.Run("explicit finished normalizes optional page when provided", func(t *testing.T) {
+		loc, page, _, status, err := normalizeProgressInput(UpsertProgressInput{
+			Status:   StatusFinished,
+			Progress: 1,
+			Page:     &page12,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if loc != "page:12" || page == nil || *page != 12 || status != StatusFinished {
+			t.Errorf("got (%q, %v, %q), want (\"page:12\", 12, finished)", loc, page, status)
+		}
+	})
+
+	t.Run("explicit finished rejects invalid page < 1", func(t *testing.T) {
+		if _, _, _, _, err := normalizeProgressInput(UpsertProgressInput{
+			Status:   StatusFinished,
+			Progress: 1,
+			Page:     &pageZero,
+		}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("error = %v, want ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("reading requires location or page", func(t *testing.T) {
+		if _, _, _, _, err := normalizeProgressInput(UpsertProgressInput{
+			Status:   StatusReading,
+			Progress: 0.5,
+		}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("error = %v, want ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("omitted status still requires location or page", func(t *testing.T) {
+		if _, _, _, _, err := normalizeProgressInput(UpsertProgressInput{
+			Progress: 0.5,
+		}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("omitted status (0.5) error = %v, want ErrInvalidInput", err)
+		}
+		if _, _, _, _, err := normalizeProgressInput(UpsertProgressInput{
+			Progress: 0,
+		}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("omitted status (0) error = %v, want ErrInvalidInput", err)
+		}
+	})
+}

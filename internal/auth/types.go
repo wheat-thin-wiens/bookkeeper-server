@@ -27,7 +27,17 @@ var (
 	ErrInvalidInput = errors.New("auth: invalid input")
 	// ErrNotFound is returned when a requested auth resource (e.g. token) does not exist.
 	ErrNotFound = errors.New("auth: not found")
+	// ErrLastAdmin is returned when attempting to demote or delete the last remaining admin.
+	ErrLastAdmin = errors.New("auth: cannot demote or delete the last remaining admin")
+	// ErrSelfDelete is returned when an admin attempts to delete their own account.
+	ErrSelfDelete = errors.New("auth: cannot delete your own account")
 )
+
+// UpdateUserInput holds admin-driven changes to an existing user account.
+type UpdateUserInput struct {
+	Role     *string `json:"role,omitempty"`
+	Password *string `json:"password,omitempty"`
+}
 
 // User represents an authenticated Bookkeeper account.
 type User struct {

@@ -30,6 +30,7 @@ type CatalogCollectionsService interface {
 	DeleteShelf(ctx context.Context, userID, shelfID uuid.UUID) error
 	AddBookToShelf(ctx context.Context, userID, shelfID, bookID uuid.UUID) error
 	RemoveBookFromShelf(ctx context.Context, userID, shelfID, bookID uuid.UUID) error
+	ListBookShelves(ctx context.Context, userID, bookID uuid.UUID) ([]catalog.Shelf, error)
 }
 
 type catalogCollectionsHandler struct {
@@ -65,6 +66,8 @@ func registerCatalogCollectionRoutes(protected *gin.RouterGroup, deps Dependenci
 	shelves.DELETE("/:id", h.deleteShelf)
 	shelves.PUT("/:id/books/:bookId", h.addBookToShelf)
 	shelves.DELETE("/:id/books/:bookId", h.removeBookFromShelf)
+
+	protected.GET("/books/:id/shelves", h.listBookShelves)
 }
 
 func (h *catalogCollectionsHandler) listAuthors(c *gin.Context) {
@@ -320,4 +323,23 @@ func (h *catalogCollectionsHandler) removeBookFromShelf(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *catalogCollectionsHandler) listBookShelves(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	bookID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	items, err := h.svc.ListBookShelves(c.Request.Context(), user.ID, bookID)
+	if err != nil {
+		writeDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }

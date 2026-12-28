@@ -79,7 +79,7 @@ func run() error {
 	authSvc := auth.NewService(pool)
 	catalogSvc := catalog.NewService(pool)
 	ingestSvc := ingest.NewService(store, catalogSvc)
-	readingSvc := reading.NewService(pool)
+	readingSvc := reading.NewService(pool).WithPDFImporter(catalogSvc, store, logger)
 	searchSvc := search.NewService(pool, catalogSvc)
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	metadataSvc := metadata.NewService(

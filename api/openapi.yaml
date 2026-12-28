@@ -93,6 +93,26 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
 
   /auth/users:
+    get:
+      operationId: listUsers
+      summary: List all user accounts (admin only)
+      responses:
+        "200":
+          description: User list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
     post:
       operationId: createUser
       summary: Create a new user account (admin only)
@@ -114,6 +134,55 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /auth/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: updateUser
+      summary: Update a user's role or reset their password (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: deleteUser
+      summary: Delete a user account (admin only)
+      responses:
+        "204":
+          description: User deleted
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -218,6 +287,10 @@ paths:
                 file:
                   type: string
                   format: binary
+                highlights:
+                  type: string
+                  enum: [preserve, reset]
+                  description: Optional uploader choice for embedded PDF highlights; omit to check embedded_highlight_count and prompt the uploader
       responses:
         "201":
           description: Book ingested and added to catalog
@@ -310,6 +383,12 @@ paths:
         - name: download
           in: query
           description: When true or 1, sets Content-Disposition to attachment using the book's original filename
+          schema:
+            type: boolean
+            default: false
+        - name: clean
+          in: query
+          description: When true or 1 on a PDF, serves a regenerable clean copy with highlights and markup annotations removed (navigation links preserved)
           schema:
             type: boolean
             default: false
@@ -433,6 +512,116 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/ReadingProgress"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /reading/list:
+    get:
+      operationId: listReadingList
+      summary: Get current user's ordered personal reading list ("read next" queue)
+      responses:
+        "200":
+          description: Ordered reading list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReadingListItem"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /reading/list/reorder:
+    put:
+      operationId: reorderReadingList
+      summary: Reorder books in the current user's reading list
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReorderReadingListInput"
+      responses:
+        "200":
+          description: Reordered reading list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReadingListItem"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /reading/list/{bookId}:
+    parameters:
+      - name: bookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: addToReadingList
+      summary: Append a book to the current user's reading list (idempotent)
+      responses:
+        "200":
+          description: Reading list entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingListItem"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: removeFromReadingList
+      summary: Remove a book from the current user's reading list
+      responses:
+        "204":
+          description: Removed from reading list
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}/shelves:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listBookShelves
+      summary: List all of the current user's shelves/categories containing this book
+      responses:
+        "200":
+          description: Shelves containing this book
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Shelf"
         "401":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -603,6 +792,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+    delete:
+      operationId: deleteAllAnnotations
+      summary: Delete all highlights and annotations for the current user in a book
+      responses:
+        "204":
+          description: All annotations deleted
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
 
   /books/{id}/annotations/{annotationId}:
     parameters:
@@ -646,6 +845,29 @@ paths:
       responses:
         "204":
           description: Annotation deleted
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /books/{id}/annotations/import-pdf:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: importPDFHighlights
+      summary: Scan a book's PDF file for embedded highlights and import any new ones for the current user
+      responses:
+        "200":
+          description: Import result with all user annotations for this book
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPDFResult"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "404":
@@ -1131,6 +1353,16 @@ components:
           enum: [admin, user]
           default: user
 
+    UpdateUserRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [admin, user]
+        password:
+          type: string
+          format: password
+
     User:
       type: object
       required: [id, username, role, created_at]
@@ -1323,7 +1555,7 @@ components:
 
     IngestResult:
       type: object
-      required: [book, file, duplicate]
+      required: [book, file, duplicate, embedded_highlight_count]
       properties:
         book:
           $ref: "#/components/schemas/Book"
@@ -1331,6 +1563,9 @@ components:
           $ref: "#/components/schemas/BookFile"
         duplicate:
           type: boolean
+        embedded_highlight_count:
+          type: integer
+          description: Number of embedded highlight annotations detected in an uploaded PDF (used to prompt the uploader)
 
     UpdateBookInput:
       type: object
@@ -1470,9 +1705,41 @@ components:
           type: string
           nullable: true
 
+    Rect:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        y:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        width:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+        height:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+
+    AnnotationPosition:
+      type: object
+      required: [rects]
+      properties:
+        rects:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rect"
+
     Annotation:
       type: object
-      required: [id, user_id, book_id, location, color, created_at, updated_at]
+      required: [id, user_id, book_id, location, color, source, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1496,6 +1763,11 @@ components:
           nullable: true
         color:
           type: string
+        position:
+          $ref: "#/components/schemas/AnnotationPosition"
+        source:
+          type: string
+          enum: [user, pdf_import]
         created_at:
           type: string
           format: date-time
@@ -1520,6 +1792,8 @@ components:
           nullable: true
         color:
           type: string
+        position:
+          $ref: "#/components/schemas/AnnotationPosition"
 
     UpdateAnnotationInput:
       type: object
@@ -1532,6 +1806,44 @@ components:
           nullable: true
         color:
           type: string
+        position:
+          $ref: "#/components/schemas/AnnotationPosition"
+
+    ImportPDFResult:
+      type: object
+      required: [imported, items]
+      properties:
+        imported:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Annotation"
+
+    ReadingListItem:
+      type: object
+      required: [book_id, position, added_at]
+      properties:
+        book_id:
+          type: string
+          format: uuid
+        book:
+          $ref: "#/components/schemas/Book"
+        position:
+          type: integer
+        added_at:
+          type: string
+          format: date-time
+
+    ReorderReadingListInput:
+      type: object
+      required: [book_ids]
+      properties:
+        book_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
 
     SearchHit:
       type: object

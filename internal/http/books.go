@@ -50,6 +50,7 @@ type bookHandler struct {
 	catalog      CatalogService
 	coverUpdater CoverUpdater
 	coverFetcher CoverFetcher
+	pdfImporter  PDFHighlightImporter
 	ingest       IngestService
 	store        storage.Store
 }
@@ -69,6 +70,9 @@ func registerBookRoutes(v1 *gin.RouterGroup, deps Dependencies) {
 	}
 	if cf, ok := deps.Metadata.(CoverFetcher); ok {
 		h.coverFetcher = cf
+	}
+	if imp, ok := deps.Reading.(PDFHighlightImporter); ok {
+		h.pdfImporter = imp
 	}
 
 	books := v1.Group("/books")
@@ -126,6 +130,14 @@ func (h *bookHandler) uploadBook(c *gin.Context) {
 	if err != nil {
 		writeDomainError(c, err)
 		return
+	}
+
+	// Only import embedded PDF highlights if the uploader explicitly opted to preserve them.
+	if h.pdfImporter != nil && strings.EqualFold(res.File.Format, "pdf") &&
+		strings.EqualFold(strings.TrimSpace(c.PostForm("highlights")), "preserve") {
+		if user, ok := currentUser(c); ok {
+			_, _ = h.pdfImporter.ImportPDFHighlights(c.Request.Context(), user.ID, res.Book.ID)
+		}
 	}
 
 	status := http.StatusCreated
@@ -206,10 +218,29 @@ func (h *bookHandler) downloadBookFile(c *gin.Context) {
 		return
 	}
 
-	f, err := h.store.OpenOriginal(c.Request.Context(), bookFile.StorageKey)
-	if err != nil {
-		writeDomainError(c, err)
-		return
+	wantClean := (c.Query("clean") == "1" || strings.EqualFold(c.Query("clean"), "true")) &&
+		strings.EqualFold(bookFile.Format, "pdf")
+
+	var (
+		f    storage.File
+		etag string
+	)
+
+	if wantClean {
+		cleanKey := fmt.Sprintf("clean/%s.pdf", bookFile.SHA256)
+		f, err = h.openOrBuildCleanPDF(c.Request.Context(), bookFile.StorageKey, cleanKey)
+		if err != nil {
+			writeDomainError(c, err)
+			return
+		}
+		etag = fmt.Sprintf("%q", bookFile.SHA256+"-clean")
+	} else {
+		f, err = h.store.OpenOriginal(c.Request.Context(), bookFile.StorageKey)
+		if err != nil {
+			writeDomainError(c, err)
+			return
+		}
+		etag = fmt.Sprintf("%q", bookFile.SHA256)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -218,7 +249,7 @@ func (h *bookHandler) downloadBookFile(c *gin.Context) {
 		modTime = info.ModTime()
 	}
 
-	c.Header("ETag", fmt.Sprintf("%q", bookFile.SHA256))
+	c.Header("ETag", etag)
 	c.Header("Cache-Control", "private, max-age=31536000, immutable")
 	if bookFile.MimeType != "" {
 		c.Header("Content-Type", bookFile.MimeType)
@@ -235,6 +266,29 @@ func (h *bookHandler) downloadBookFile(c *gin.Context) {
 	}
 
 	http.ServeContent(c.Writer, c.Request, bookFile.OriginalFilename, modTime, f)
+}
+
+func (h *bookHandler) openOrBuildCleanPDF(ctx context.Context, originalKey, cleanKey string) (storage.File, error) {
+	if f, err := h.store.OpenDerived(ctx, cleanKey); err == nil {
+		return f, nil
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+
+	orig, err := h.store.OpenOriginal(ctx, originalKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = orig.Close() }()
+
+	var buf bytes.Buffer
+	if err := ingest.StripPDFAnnotations(ctx, orig, &buf); err != nil {
+		return nil, err
+	}
+	if _, err := h.store.PutDerived(ctx, cleanKey, bytes.NewReader(buf.Bytes())); err != nil {
+		return nil, err
+	}
+	return h.store.OpenDerived(ctx, cleanKey)
 }
 
 func (h *bookHandler) getBookCover(c *gin.Context) {

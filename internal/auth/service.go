@@ -149,6 +149,143 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role strin
 	return mapUser(row), nil
 }
 
+// ListUsers returns all registered user accounts (intended for admin use).
+func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.queries.ListUsers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("auth: list users: %w", err)
+	}
+	users := make([]User, 0, len(rows))
+	for _, r := range rows {
+		users = append(users, mapUser(r))
+	}
+	return users, nil
+}
+
+// UpdateUser updates an existing user's role and/or resets their password (intended for admin use).
+// Prevents demoting the last remaining admin and revokes existing sessions when password is reset.
+func (s *Service) UpdateUser(ctx context.Context, targetID uuid.UUID, in UpdateUserInput) (User, error) {
+	if in.Role == nil && in.Password == nil {
+		return User{}, fmt.Errorf("%w: at least one of role or password is required", ErrInvalidInput)
+	}
+
+	var newRole string
+	if in.Role != nil {
+		newRole = strings.ToLower(strings.TrimSpace(*in.Role))
+		if newRole != RoleAdmin && newRole != RoleUser {
+			return User{}, fmt.Errorf("%w: role must be %q or %q", ErrInvalidInput, RoleAdmin, RoleUser)
+		}
+	}
+
+	var newPasswordHash string
+	if in.Password != nil {
+		if err := validatePassword(*in.Password); err != nil {
+			return User{}, err
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(*in.Password), s.bcryptCost)
+		if err != nil {
+			return User{}, fmt.Errorf("auth: hash password: %w", err)
+		}
+		newPasswordHash = string(hash)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("auth: begin update user tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := db.New(tx)
+	existing, err := q.GetUserByID(ctx, targetID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, fmt.Errorf("auth: get user: %w", err)
+	}
+
+	updated := existing
+	if in.Role != nil && newRole != existing.Role {
+		if existing.Role == RoleAdmin && newRole != RoleAdmin {
+			adminCount, err := q.CountAdmins(ctx)
+			if err != nil {
+				return User{}, fmt.Errorf("auth: count admins: %w", err)
+			}
+			if adminCount <= 1 {
+				return User{}, ErrLastAdmin
+			}
+		}
+		updated, err = q.UpdateUserRole(ctx, db.UpdateUserRoleParams{
+			ID:   targetID,
+			Role: newRole,
+		})
+		if err != nil {
+			return User{}, fmt.Errorf("auth: update user role: %w", err)
+		}
+	}
+
+	if in.Password != nil {
+		updated, err = q.UpdateUserPassword(ctx, db.UpdateUserPasswordParams{
+			ID:           targetID,
+			PasswordHash: newPasswordHash,
+		})
+		if err != nil {
+			return User{}, fmt.Errorf("auth: update user password: %w", err)
+		}
+		if err := q.DeleteUserSessions(ctx, targetID); err != nil {
+			return User{}, fmt.Errorf("auth: revoke user sessions: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, fmt.Errorf("auth: commit update user tx: %w", err)
+	}
+
+	return mapUser(updated), nil
+}
+
+// DeleteUser removes a user account (intended for admin use).
+// Prevents deleting oneself or the last remaining admin.
+func (s *Service) DeleteUser(ctx context.Context, actingUserID, targetID uuid.UUID) error {
+	if actingUserID == targetID {
+		return ErrSelfDelete
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: begin delete user tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := db.New(tx)
+	existing, err := q.GetUserByID(ctx, targetID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("auth: get user for delete: %w", err)
+	}
+
+	if existing.Role == RoleAdmin {
+		adminCount, err := q.CountAdmins(ctx)
+		if err != nil {
+			return fmt.Errorf("auth: count admins: %w", err)
+		}
+		if adminCount <= 1 {
+			return ErrLastAdmin
+		}
+	}
+
+	if _, err := q.DeleteUser(ctx, targetID); err != nil {
+		return fmt.Errorf("auth: delete user: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("auth: commit delete user tx: %w", err)
+	}
+	return nil
+}
+
 // Login verifies username/password and creates a new session.
 func (s *Service) Login(ctx context.Context, username, password string) (Session, error) {
 	username = strings.TrimSpace(username)
