@@ -5,7 +5,7 @@ FROM golang:1.27-alpine AS builder
 WORKDIR /src
 
 # Download Go dependencies
-COPY go.mod or go.sum ./
+COPY go.mod go.sum ./
 RUN go mod download
 
 # 
