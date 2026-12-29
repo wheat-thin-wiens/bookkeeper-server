@@ -59,3 +59,26 @@ SET
     updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: FindBooksByISBNs :many
+SELECT * FROM books
+WHERE (
+    cardinality(sqlc.arg(isbn10s)::text[]) > 0
+    AND isbn_10 IS NOT NULL
+    AND regexp_replace(upper(isbn_10), '[^0-9X]', '', 'g') = ANY(sqlc.arg(isbn10s)::text[])
+) OR (
+    cardinality(sqlc.arg(isbn13s)::text[]) > 0
+    AND isbn_13 IS NOT NULL
+    AND regexp_replace(upper(isbn_13), '[^0-9X]', '', 'g') = ANY(sqlc.arg(isbn13s)::text[])
+)
+ORDER BY sort_title ASC, id ASC;
+
+-- name: FindBooksByNormalizedTitles :many
+SELECT * FROM books
+WHERE cardinality(sqlc.arg(titles)::text[]) > 0
+  AND (
+      trim(regexp_replace(lower(title), '[^[:alnum:]]+', ' ', 'g')) = ANY(sqlc.arg(titles)::text[])
+      OR trim(regexp_replace(lower(sort_title), '[^[:alnum:]]+', ' ', 'g')) = ANY(sqlc.arg(titles)::text[])
+      OR trim(regexp_replace(lower(split_part(sort_title, ':', 1)), '[^[:alnum:]]+', ' ', 'g')) = ANY(sqlc.arg(titles)::text[])
+  )
+ORDER BY sort_title ASC, id ASC;

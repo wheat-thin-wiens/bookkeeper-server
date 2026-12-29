@@ -241,6 +241,91 @@ func TestBookEndpointsAndRangeStreaming(t *testing.T) {
 		}
 	})
 
+	t.Run("POST /api/v1/books returns 409 Conflict on PotentialDuplicateError and accepts force=true", func(t *testing.T) {
+		dupIng := &stubIngest{
+			err: &ingest.PotentialDuplicateError{
+				Matches: []ingest.DuplicateMatch{
+					{
+						Book:        book,
+						MatchReason: ingest.MatchReasonISBN13,
+					},
+				},
+				ExtractedMetadata: ingest.ExtractedMetadataSummary{
+					Title:   "Sample Book",
+					Authors: []string{},
+				},
+			},
+		}
+		dupRouter := NewRouter(Dependencies{
+			Logger:  discardLogger(),
+			Catalog: &stubCatalog{book: book, file: bookFile},
+			Ingest:  dupIng,
+			Store:   store,
+		})
+
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		part, err := mw.CreateFormFile("file", "sample.pdf")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = part.Write(payload)
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		dupRouter.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusConflict, rec.Body.String())
+		}
+		var conflict potentialDuplicateResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
+			t.Fatalf("unmarshal 409 body: %v", err)
+		}
+		if conflict.Code != "potential_duplicate" || len(conflict.Matches) != 1 || conflict.Matches[0].Book.ID != book.ID {
+			t.Errorf("unexpected 409 conflict payload: %+v", conflict)
+		}
+
+		// Invalid force field returns 400 Bad Request.
+		var badBody bytes.Buffer
+		bmw := multipart.NewWriter(&badBody)
+		bpart, _ := bmw.CreateFormFile("file", "sample.pdf")
+		_, _ = bpart.Write(payload)
+		_ = bmw.WriteField("force", "not-a-bool")
+		_ = bmw.Close()
+
+		badReq := httptest.NewRequest(http.MethodPost, "/api/v1/books", &badBody)
+		badReq.Header.Set("Content-Type", bmw.FormDataContentType())
+		badRec := httptest.NewRecorder()
+		dupRouter.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid force status = %d, want 400; body=%s", badRec.Code, badRec.Body.String())
+		}
+
+		// force=true forwards ForceDuplicate=true to IngestWithOptions.
+		dupIng.err = nil
+		dupIng.res = ingest.Result{Book: book, File: bookFile}
+		var forceBody bytes.Buffer
+		fmw := multipart.NewWriter(&forceBody)
+		fpart, _ := fmw.CreateFormFile("file", "sample.pdf")
+		_, _ = fpart.Write(payload)
+		_ = fmw.WriteField("force", "true")
+		_ = fmw.Close()
+
+		forceReq := httptest.NewRequest(http.MethodPost, "/api/v1/books", &forceBody)
+		forceReq.Header.Set("Content-Type", fmw.FormDataContentType())
+		forceRec := httptest.NewRecorder()
+		dupRouter.ServeHTTP(forceRec, forceReq)
+		if forceRec.Code != http.StatusCreated {
+			t.Fatalf("force=true status = %d, want 201; body=%s", forceRec.Code, forceRec.Body.String())
+		}
+		if !dupIng.lastOpts.ForceDuplicate {
+			t.Errorf("ForceDuplicate = false, want true")
+		}
+	})
+
 	t.Run("GET /api/v1/books/:id/files/:fileId supports Range and ETag", func(t *testing.T) {
 		url := "/api/v1/books/" + bookID.String() + "/files/" + fileID.String()
 

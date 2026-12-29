@@ -108,6 +108,110 @@ func (q *Queries) DeleteBook(ctx context.Context, id uuid.UUID) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const findBooksByISBNs = `-- name: FindBooksByISBNs :many
+SELECT id, title, subtitle, sort_title, description, publisher, published_date, language, isbn_10, isbn_13, series_id, series_index, cover_path, created_at, updated_at, search_vector FROM books
+WHERE (
+    cardinality($1::text[]) > 0
+    AND isbn_10 IS NOT NULL
+    AND regexp_replace(upper(isbn_10), '[^0-9X]', '', 'g') = ANY($1::text[])
+) OR (
+    cardinality($2::text[]) > 0
+    AND isbn_13 IS NOT NULL
+    AND regexp_replace(upper(isbn_13), '[^0-9X]', '', 'g') = ANY($2::text[])
+)
+ORDER BY sort_title ASC, id ASC
+`
+
+type FindBooksByISBNsParams struct {
+	Isbn10s []string
+	Isbn13s []string
+}
+
+func (q *Queries) FindBooksByISBNs(ctx context.Context, arg FindBooksByISBNsParams) ([]Book, error) {
+	rows, err := q.db.Query(ctx, findBooksByISBNs, arg.Isbn10s, arg.Isbn13s)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Book{}
+	for rows.Next() {
+		var i Book
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Subtitle,
+			&i.SortTitle,
+			&i.Description,
+			&i.Publisher,
+			&i.PublishedDate,
+			&i.Language,
+			&i.Isbn10,
+			&i.Isbn13,
+			&i.SeriesID,
+			&i.SeriesIndex,
+			&i.CoverPath,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SearchVector,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findBooksByNormalizedTitles = `-- name: FindBooksByNormalizedTitles :many
+SELECT id, title, subtitle, sort_title, description, publisher, published_date, language, isbn_10, isbn_13, series_id, series_index, cover_path, created_at, updated_at, search_vector FROM books
+WHERE cardinality($1::text[]) > 0
+  AND (
+      trim(regexp_replace(lower(title), '[^[:alnum:]]+', ' ', 'g')) = ANY($1::text[])
+      OR trim(regexp_replace(lower(sort_title), '[^[:alnum:]]+', ' ', 'g')) = ANY($1::text[])
+      OR trim(regexp_replace(lower(split_part(sort_title, ':', 1)), '[^[:alnum:]]+', ' ', 'g')) = ANY($1::text[])
+  )
+ORDER BY sort_title ASC, id ASC
+`
+
+func (q *Queries) FindBooksByNormalizedTitles(ctx context.Context, titles []string) ([]Book, error) {
+	rows, err := q.db.Query(ctx, findBooksByNormalizedTitles, titles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Book{}
+	for rows.Next() {
+		var i Book
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Subtitle,
+			&i.SortTitle,
+			&i.Description,
+			&i.Publisher,
+			&i.PublishedDate,
+			&i.Language,
+			&i.Isbn10,
+			&i.Isbn13,
+			&i.SeriesID,
+			&i.SeriesIndex,
+			&i.CoverPath,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SearchVector,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getBookByID = `-- name: GetBookByID :one
 SELECT id, title, subtitle, sort_title, description, publisher, published_date, language, isbn_10, isbn_13, series_id, series_index, cover_path, created_at, updated_at, search_vector FROM books
 WHERE id = $1

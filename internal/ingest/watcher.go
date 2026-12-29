@@ -68,7 +68,9 @@ func NewIngestFileHandler(svc *Service, logger *slog.Logger) jobs.HandlerFunc {
 			return fmt.Errorf("ingest job: open %q: %w", payload.Path, err)
 		}
 
-		res, err := svc.Ingest(ctx, filepath.Base(payload.Path), f)
+		res, err := svc.IngestWithOptions(ctx, filepath.Base(payload.Path), f, IngestOptions{
+			WarnOnlyDuplicates: true,
+		})
 		_ = f.Close()
 		if err != nil {
 			if errors.Is(err, ErrEmptyFile) || errors.Is(err, ErrUnsupportedFormat) {
@@ -92,11 +94,27 @@ func NewIngestFileHandler(svc *Service, logger *slog.Logger) jobs.HandlerFunc {
 				slog.String("book_id", res.Book.ID.String()),
 			)
 		} else {
-			logger.Info("ingested watched book file",
-				slog.String("path", payload.Path),
-				slog.String("book_id", res.Book.ID.String()),
-				slog.String("title", res.Book.Title),
-			)
+			if len(res.PotentialDuplicates) > 0 {
+				matchedIDs := make([]string, 0, len(res.PotentialDuplicates))
+				matchedTitles := make([]string, 0, len(res.PotentialDuplicates))
+				for _, m := range res.PotentialDuplicates {
+					matchedIDs = append(matchedIDs, m.Book.ID.String())
+					matchedTitles = append(matchedTitles, m.Book.Title)
+				}
+				logger.Warn("ingested watched book despite potential metadata duplicate(s) already in library",
+					slog.String("path", payload.Path),
+					slog.String("book_id", res.Book.ID.String()),
+					slog.String("title", res.Book.Title),
+					slog.Any("matched_book_ids", matchedIDs),
+					slog.Any("matched_titles", matchedTitles),
+				)
+			} else {
+				logger.Info("ingested watched book file",
+					slog.String("path", payload.Path),
+					slog.String("book_id", res.Book.ID.String()),
+					slog.String("title", res.Book.Title),
+				)
+			}
 		}
 		return nil
 	}

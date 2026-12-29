@@ -48,6 +48,8 @@ type Querier interface {
 	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Job, error)
 	FailJob(ctx context.Context, arg FailJobParams) error
 	FindAuthorByName(ctx context.Context, lower string) (Author, error)
+	FindBooksByISBNs(ctx context.Context, arg FindBooksByISBNsParams) ([]Book, error)
+	FindBooksByNormalizedTitles(ctx context.Context, titles []string) ([]Book, error)
 	GetAPITokenWithUserByHash(ctx context.Context, tokenHash string) (GetAPITokenWithUserByHashRow, error)
 	GetAnnotation(ctx context.Context, arg GetAnnotationParams) (Annotation, error)
 	GetAuthorByID(ctx context.Context, id uuid.UUID) (Author, error)

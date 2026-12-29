@@ -74,6 +74,9 @@ curl -c /tmp/cookies.txt -X POST http://localhost:8080/api/v1/auth/setup \
 # Upload a PDF or EPUB (authenticated via session cookie)
 curl -b /tmp/cookies.txt -F "file=@/path/to/book.pdf" http://localhost:8080/api/v1/books
 
+# If a potential metadata duplicate is detected (HTTP 409), confirm by re-uploading with force=true
+curl -b /tmp/cookies.txt -F "file=@/path/to/book.pdf" -F "force=true" http://localhost:8080/api/v1/books
+
 # List books
 curl -b /tmp/cookies.txt http://localhost:8080/api/v1/books
 
@@ -107,7 +110,7 @@ go test -v ./...
 - `internal/config`: env var defaults, required `BOOKKEEPER_DATABASE_URL`, overrides, and invalid `BOOKKEEPER_LOG_LEVEL` / `BOOKKEEPER_AUTO_MIGRATE` errors.
 - `internal/storage`: immutable content-addressed original path layout (`{sha256[:2]}/{sha256}.{ext}`), non-overwrite guarantee on duplicate hash, derived file overwrite/delete, and path traversal rejection.
 - `internal/catalog`: `SortTitle` (stripping leading `"The "`, `"A "`, `"An "`) and `SortAuthorName`.
-- `internal/ingest`: EPUB OPF metadata & cover extraction, PDF metadata/page-count (`pdfcpu`) & page-1 cover rendering (`pdftoppm`), SHA-256 deduplication, and rejecting unsupported formats or empty files.
+- `internal/ingest`: EPUB OPF metadata & cover extraction, PDF metadata/page-count (`pdfcpu`) & page-1 cover rendering (`pdftoppm`), SHA-256 deduplication, metadata-based duplicate detection (external search fallback, ISBN/title/author matching, `ForceDuplicate`, `WarnOnlyDuplicates`), and rejecting unsupported formats or empty files.
 - `internal/metadata`: Open Library & Google Books provider JSON mapping, concurrent aggregation, and graceful partial-failure warnings.
 - `internal/opds`: OPDS 1.2 Atom XML root/navigation/acquisition feeds, pagination links, cover links, and OpenSearch descriptor XML.
 - `internal/http`: `/healthz`, `/readyz` (stubbed DB), `/api/v1/books` list/upload/patch/delete, and `Range` (`206`) / `If-None-Match` (`304`) streaming.

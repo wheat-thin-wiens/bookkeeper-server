@@ -267,3 +267,75 @@ func TestCatalogAuthorsTagsSeriesAndShelves(t *testing.T) {
 		t.Fatalf("DeleteSeries(): %v", err)
 	}
 }
+
+func TestCatalogFindCandidateBooks(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	svc := catalog.NewService(pool)
+
+	h1 := testutil.FakeSHA256("cand-1")
+	b1, _, err := svc.CreateBookFromIngest(ctx, catalog.IngestBookInput{
+		Title:            "The Dune Chronicles: Deluxe Edition",
+		Authors:          []string{"Frank Herbert"},
+		ISBN10:           testutil.StringPtr("0-441-17271-7"),
+		ISBN13:           testutil.StringPtr("978-0-441-17271-9"),
+		SHA256:           h1,
+		Format:           "pdf",
+		MimeType:         "application/pdf",
+		SizeBytes:        1000,
+		OriginalFilename: "dune.pdf",
+		StorageKey:       h1[:2] + "/" + h1 + ".pdf",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookFromIngest(1): %v", err)
+	}
+
+	h2 := testutil.FakeSHA256("cand-2")
+	b2, _, err := svc.CreateBookFromIngest(ctx, catalog.IngestBookInput{
+		Title:            "A Wizard of Earthsea",
+		Authors:          []string{"Ursula K. Le Guin"},
+		SHA256:           h2,
+		Format:           "pdf",
+		MimeType:         "application/pdf",
+		SizeBytes:        1000,
+		OriginalFilename: "earthsea.pdf",
+		StorageKey:       h2[:2] + "/" + h2 + ".pdf",
+	})
+	if err != nil {
+		t.Fatalf("CreateBookFromIngest(2): %v", err)
+	}
+
+	// Match hyphenated ISBN-13 in DB with normalized digits.
+	byISBN13, err := svc.FindCandidateBooks(ctx, catalog.CandidateBookQuery{
+		ISBN13s: []string{"9780441172719"},
+	})
+	if err != nil || len(byISBN13) != 1 || byISBN13[0].ID != b1.ID {
+		t.Fatalf("FindCandidateBooks(isbn13) = (%+v, %v), want [%v]", byISBN13, err, b1.ID)
+	}
+
+	// Match hyphenated ISBN-10 in DB with normalized digits.
+	byISBN10, err := svc.FindCandidateBooks(ctx, catalog.CandidateBookQuery{
+		ISBN10s: []string{"0441172717"},
+	})
+	if err != nil || len(byISBN10) != 1 || byISBN10[0].ID != b1.ID {
+		t.Fatalf("FindCandidateBooks(isbn10) = (%+v, %v), want [%v]", byISBN10, err, b1.ID)
+	}
+
+	// Match colon-prefix sort_title ("dune chronicles") and leading-article sort_title ("wizard of earthsea").
+	byTitles, err := svc.FindCandidateBooks(ctx, catalog.CandidateBookQuery{
+		NormalizedTitles: []string{"dune chronicles", "wizard of earthsea"},
+	})
+	if err != nil || len(byTitles) != 2 {
+		t.Fatalf("FindCandidateBooks(titles) = (%d books, %v), want 2", len(byTitles), err)
+	}
+
+	// Matching both ISBN and title deduplicates to a single book row.
+	deduped, err := svc.FindCandidateBooks(ctx, catalog.CandidateBookQuery{
+		ISBN13s:          []string{"9780441172719"},
+		NormalizedTitles: []string{"dune chronicles"},
+	})
+	if err != nil || len(deduped) != 1 || deduped[0].ID != b1.ID {
+		t.Fatalf("FindCandidateBooks(deduped) = (%d books, %v), want 1 (%v)", len(deduped), err, b1.ID)
+	}
+	_ = b2
+}

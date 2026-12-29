@@ -24,6 +24,7 @@ import (
 	"bookkeeper-server/internal/catalog"
 	apphttp "bookkeeper-server/internal/http"
 	"bookkeeper-server/internal/ingest"
+	"bookkeeper-server/internal/metadata"
 	"bookkeeper-server/internal/reading"
 	"bookkeeper-server/internal/search"
 	"bookkeeper-server/internal/storage"
@@ -725,4 +726,178 @@ func TestTwoStepHighlightUploadNoDuplicateBook(t *testing.T) {
 			t.Errorf("annotations = %d, want 1", len(anns.Items))
 		}
 	})
+}
+
+type mockMetadataProvider struct {
+	suggestions []metadata.Suggestion
+}
+
+func (m *mockMetadataProvider) Name() string { return "mock" }
+
+func (m *mockMetadataProvider) Search(_ context.Context, _ metadata.Query) ([]metadata.Suggestion, error) {
+	return m.suggestions, nil
+}
+
+func multipartUploadWithFields(t *testing.T, filename string, content []byte, fields map[string]string) (*http.Request, error) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(content); err != nil {
+		return nil, err
+	}
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			return nil, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/books", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req, nil
+}
+
+func TestEndToEndMetadataDuplicateDetection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	pool := testutil.NewTestDB(t)
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "library")
+	store, err := storage.NewLocalStore(libDir, filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore(): %v", err)
+	}
+
+	isbn13 := "9780441172719"
+	authSvc := auth.NewService(pool)
+	catSvc := catalog.NewService(pool)
+	metaSvc := metadata.NewService(catSvc, &mockMetadataProvider{
+		suggestions: []metadata.Suggestion{
+			{
+				Provider:   "openlibrary",
+				ExternalID: "/works/OL893415W",
+				Title:      "Dune",
+				Authors:    []string{"Frank Herbert"},
+				ISBN13:     &isbn13,
+			},
+		},
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ingSvc := ingest.NewService(store, catSvc).WithMetadataSearcher(metaSvc, logger)
+
+	router := apphttp.NewRouter(apphttp.Dependencies{
+		Logger:   logger,
+		DB:       pool,
+		Auth:     authSvc,
+		Catalog:  catSvc,
+		Ingest:   ingSvc,
+		Metadata: metaSvc,
+		Store:    store,
+	})
+
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"password123"}`))
+	setupReq.Header.Set("Content-Type", "application/json")
+	setupRec := httptest.NewRecorder()
+	router.ServeHTTP(setupRec, setupReq)
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d, want 201; body=%s", setupRec.Code, setupRec.Body.String())
+	}
+	cookie := setupRec.Result().Cookies()[0]
+	doAuthed := func(req *http.Request) *httptest.ResponseRecorder {
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Upload initial PDF.
+	pdf1 := buildSamplePDF(t)
+	req1, err := multipartUpload(t, "initial.pdf", pdf1)
+	if err != nil {
+		t.Fatalf("multipartUpload(1): %v", err)
+	}
+	rec1 := doAuthed(req1)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("first upload = %d, want 201; body=%s", rec1.Code, rec1.Body.String())
+	}
+	var first ingest.Result
+	if err := json.Unmarshal(rec1.Body.Bytes(), &first); err != nil {
+		t.Fatalf("unmarshal first: %v", err)
+	}
+
+	// 2. Edit the book's metadata in Bookkeeper (as a user would after applying metadata suggestions).
+	patchBody := `{"title":"Dune: Deluxe Edition","authors":["Frank Herbert"],"isbn_13":"978-0-441-17271-9"}`
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/v1/books/"+first.Book.ID.String(), bytes.NewBufferString(patchBody))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchRec := doAuthed(patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH book = %d, want 200; body=%s", patchRec.Code, patchRec.Body.String())
+	}
+
+	// 3. Upload a different PDF (different SHA-256) of the same book; external metadata lookup matches the edited book.
+	pdf2 := append(bytes.Clone(pdf1), []byte("\n% second copy with different sha256\n")...)
+	req2, err := multipartUpload(t, "dune_reupload.pdf", pdf2)
+	if err != nil {
+		t.Fatalf("multipartUpload(2): %v", err)
+	}
+	rec2 := doAuthed(req2)
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("duplicate upload = %d, want 409; body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	var conflict struct {
+		Error             string                          `json:"error"`
+		Code              string                          `json:"code"`
+		Matches           []ingest.DuplicateMatch         `json:"matches"`
+		ExtractedMetadata ingest.ExtractedMetadataSummary `json:"extracted_metadata"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &conflict); err != nil {
+		t.Fatalf("unmarshal 409 conflict: %v", err)
+	}
+	if conflict.Code != "potential_duplicate" {
+		t.Errorf("conflict.Code = %q, want potential_duplicate", conflict.Code)
+	}
+	if len(conflict.Matches) != 1 || conflict.Matches[0].Book.ID != first.Book.ID {
+		t.Fatalf("conflict.Matches = %+v, want single match for %v", conflict.Matches, first.Book.ID)
+	}
+	if conflict.Matches[0].MatchReason != ingest.MatchReasonISBN13 {
+		t.Errorf("MatchReason = %q, want %q", conflict.Matches[0].MatchReason, ingest.MatchReasonISBN13)
+	}
+
+	// Ensure nothing was persisted on 409 Conflict.
+	listRec := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books", nil))
+	var list catalog.ListBooksResult
+	if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if list.Total != 1 {
+		t.Fatalf("list.Total after 409 = %d, want 1", list.Total)
+	}
+	if n := countLibraryFiles(t, libDir); n != 1 {
+		t.Fatalf("library file count after 409 = %d, want 1", n)
+	}
+
+	// 4. User confirms and re-uploads with force=true -> 201 Created.
+	req3, err := multipartUploadWithFields(t, "dune_reupload.pdf", pdf2, map[string]string{"force": "true"})
+	if err != nil {
+		t.Fatalf("multipartUploadWithFields(force): %v", err)
+	}
+	rec3 := doAuthed(req3)
+	if rec3.Code != http.StatusCreated {
+		t.Fatalf("forced upload = %d, want 201; body=%s", rec3.Code, rec3.Body.String())
+	}
+
+	listRec2 := doAuthed(httptest.NewRequest(http.MethodGet, "/api/v1/books", nil))
+	var list2 catalog.ListBooksResult
+	if err := json.Unmarshal(listRec2.Body.Bytes(), &list2); err != nil {
+		t.Fatalf("unmarshal list2: %v", err)
+	}
+	if list2.Total != 2 {
+		t.Fatalf("list.Total after force=true = %d, want 2", list2.Total)
+	}
 }

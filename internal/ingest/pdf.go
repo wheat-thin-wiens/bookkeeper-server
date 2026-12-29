@@ -22,10 +22,9 @@ var (
 	pdfDateRe   = regexp.MustCompile(`^(?:D:)?(\d{4})-?(\d{2})?-?(\d{2})?`)
 )
 
-// extractPDFMetadata extracts metadata, page count, and a rendered page-1 cover image from a PDF.
+// extractPDFInfo extracts metadata and page count from a PDF without rendering a cover thumbnail.
 // Metadata and page count use pdfcpu (pure Go), falling back to a lightweight Info scan on malformed PDFs.
-// Cover rendering uses pdftoppm (poppler) when available and degrades gracefully if unavailable.
-func extractPDFMetadata(ctx context.Context, filePath, filename string) ExtractedMetadata {
+func extractPDFInfo(ctx context.Context, filePath, filename string) ExtractedMetadata {
 	meta := ExtractedMetadata{
 		Title: fallbackTitleFromFilename(filename),
 	}
@@ -38,6 +37,11 @@ func extractPDFMetadata(ctx context.Context, filePath, filename string) Extracte
 		scanPDFInfoFallback(filePath, &meta)
 	}
 
+	return meta
+}
+
+// attachPDFCover renders page 1 via pdftoppm (poppler) when available and degrades gracefully if unavailable.
+func attachPDFCover(ctx context.Context, filePath, filename string, meta *ExtractedMetadata) {
 	if coverData, coverExt, err := renderPDFCover(ctx, filePath); err != nil {
 		slog.Warn("pdf cover rendering skipped",
 			slog.String("filename", filename),
@@ -47,8 +51,6 @@ func extractPDFMetadata(ctx context.Context, filePath, filename string) Extracte
 		meta.CoverData = coverData
 		meta.CoverExt = coverExt
 	}
-
-	return meta
 }
 
 func extractPDFInfoWithPDFCPU(ctx context.Context, filePath, filename string, meta *ExtractedMetadata) error {

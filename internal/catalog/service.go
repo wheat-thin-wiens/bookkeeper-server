@@ -149,6 +149,60 @@ func (s *Service) FindFileBySHA256(ctx context.Context, sha256Hex string) (Book,
 	return book, mapBookFile(fileRow), nil
 }
 
+// FindCandidateBooks returns deduplicated, hydrated books matching any of the provided normalized
+// ISBN-10s, ISBN-13s, or normalized titles.
+func (s *Service) FindCandidateBooks(ctx context.Context, q CandidateBookQuery) ([]Book, error) {
+	isbn10s := normalizeUniqueStrings(q.ISBN10s)
+	isbn13s := normalizeUniqueStrings(q.ISBN13s)
+	titles := normalizeUniqueStrings(q.NormalizedTitles)
+
+	if len(isbn10s) == 0 && len(isbn13s) == 0 && len(titles) == 0 {
+		return []Book{}, nil
+	}
+
+	seen := make(map[uuid.UUID]struct{})
+	var rows []db.Book
+
+	if len(isbn10s) > 0 || len(isbn13s) > 0 {
+		isbnRows, err := s.queries.FindBooksByISBNs(ctx, db.FindBooksByISBNsParams{
+			Isbn10s: isbn10s,
+			Isbn13s: isbn13s,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("catalog: find candidate books by isbn: %w", err)
+		}
+		for _, row := range isbnRows {
+			if _, ok := seen[row.ID]; !ok {
+				seen[row.ID] = struct{}{}
+				rows = append(rows, row)
+			}
+		}
+	}
+
+	if len(titles) > 0 {
+		titleRows, err := s.queries.FindBooksByNormalizedTitles(ctx, titles)
+		if err != nil {
+			return nil, fmt.Errorf("catalog: find candidate books by title: %w", err)
+		}
+		for _, row := range titleRows {
+			if _, ok := seen[row.ID]; !ok {
+				seen[row.ID] = struct{}{}
+				rows = append(rows, row)
+			}
+		}
+	}
+
+	books := make([]Book, 0, len(rows))
+	for _, row := range rows {
+		book, err := s.hydrateBook(ctx, s.queries, row)
+		if err != nil {
+			return nil, err
+		}
+		books = append(books, book)
+	}
+	return books, nil
+}
+
 // CreateBookFromIngest atomically creates a book, its file record, authors, and tags.
 func (s *Service) CreateBookFromIngest(ctx context.Context, in IngestBookInput) (Book, BookFile, error) {
 	title := sanitizeText(in.Title)
@@ -541,4 +595,21 @@ func coalesceOptional(override, existing *string) *string {
 		return existing
 	}
 	return trimOptional(override)
+}
+
+func normalizeUniqueStrings(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		cleaned := sanitizeText(raw)
+		if cleaned == "" {
+			continue
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		out = append(out, cleaned)
+	}
+	return out
 }

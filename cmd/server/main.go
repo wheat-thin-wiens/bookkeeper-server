@@ -78,7 +78,6 @@ func run() error {
 
 	authSvc := auth.NewService(pool)
 	catalogSvc := catalog.NewService(pool)
-	ingestSvc := ingest.NewService(store, catalogSvc)
 	readingSvc := reading.NewService(pool).WithPDFImporter(catalogSvc, store, logger)
 	searchSvc := search.NewService(pool, catalogSvc)
 	httpClient := &http.Client{Timeout: 10 * time.Second}
@@ -87,6 +86,7 @@ func run() error {
 		metadata.NewOpenLibraryProvider(httpClient, ""),
 		metadata.NewGoogleBooksProvider(httpClient, "", cfg.GoogleBooksAPIKey),
 	)
+	ingestSvc := ingest.NewService(store, catalogSvc).WithMetadataSearcher(metadataSvc, logger)
 
 	worker := jobs.NewWorker(pool, jobs.Options{
 		Logger: logger,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -36,6 +37,7 @@ type Result struct {
 	File                   catalog.BookFile `json:"file"`
 	Duplicate              bool             `json:"duplicate"`
 	EmbeddedHighlightCount int              `json:"embedded_highlight_count"`
+	PotentialDuplicates    []DuplicateMatch `json:"-"`
 }
 
 // IngestOptions configures optional upload-time transformations during ingest.
@@ -45,12 +47,19 @@ type IngestOptions struct {
 	StripPDFHighlights bool
 	// PreservePDFHighlights indicates the uploader explicitly chose to preserve embedded PDF highlights.
 	PreservePDFHighlights bool
+	// ForceDuplicate bypasses metadata-based duplicate detection and ingests even if a match exists.
+	ForceDuplicate bool
+	// WarnOnlyDuplicates runs metadata-based duplicate detection and attaches matches to
+	// Result.PotentialDuplicates without blocking ingest (used by background folder watchers).
+	WarnOnlyDuplicates bool
 }
 
 // Service coordinates hashing, deduplication, metadata extraction, storage, and catalog registration.
 type Service struct {
-	store   storage.Store
-	catalog CatalogWriter
+	store    storage.Store
+	catalog  CatalogWriter
+	metadata MetadataSearcher
+	logger   *slog.Logger
 }
 
 // NewService creates a new ingest Service.
@@ -59,6 +68,22 @@ func NewService(store storage.Store, cat CatalogWriter) *Service {
 		store:   store,
 		catalog: cat,
 	}
+}
+
+// WithMetadataSearcher attaches an external metadata searcher for metadata-based duplicate detection.
+func (s *Service) WithMetadataSearcher(searcher MetadataSearcher, logger *slog.Logger) *Service {
+	s.metadata = searcher
+	if logger != nil {
+		s.logger = logger
+	}
+	return s
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
 }
 
 // Ingest processes an uploaded or dropped book stream without mutating the original bytes.
@@ -168,19 +193,40 @@ func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.R
 	}
 
 	var meta ExtractedMetadata
-	var embeddedHighlights int
 	switch format {
 	case "epub":
 		meta = extractEPUBMetadata(tmpPath, filename)
 	case "pdf":
-		meta = extractPDFMetadata(ctx, tmpPath, filename)
-		if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr == nil {
-			embeddedHighlights = CountPDFHighlights(ctx, tmp)
-		}
+		meta = extractPDFInfo(ctx, tmpPath, filename)
 	default:
 		meta = ExtractedMetadata{Title: fallbackTitleFromFilename(filename)}
 	}
 	sanitizeMetadata(&meta, fallbackTitleFromFilename(filename))
+
+	var potentialDuplicates []DuplicateMatch
+	if !opts.ForceDuplicate {
+		matches, err := s.detectMetadataDuplicates(ctx, meta)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(matches) > 0 {
+			if !opts.WarnOnlyDuplicates {
+				return Result{}, &PotentialDuplicateError{
+					Matches:           matches,
+					ExtractedMetadata: summarizeExtractedMetadata(meta),
+				}
+			}
+			potentialDuplicates = matches
+		}
+	}
+
+	var embeddedHighlights int
+	if format == "pdf" {
+		attachPDFCover(ctx, tmpPath, filename, &meta)
+		if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr == nil {
+			embeddedHighlights = CountPDFHighlights(ctx, tmp)
+		}
+	}
 
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return Result{}, fmt.Errorf("ingest: rewind temp file: %w", err)
@@ -233,6 +279,7 @@ func (s *Service) IngestWithOptions(ctx context.Context, filename string, r io.R
 		File:                   file,
 		Duplicate:              false,
 		EmbeddedHighlightCount: embeddedHighlights,
+		PotentialDuplicates:    potentialDuplicates,
 	}, nil
 }
 

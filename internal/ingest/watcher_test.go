@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"bookkeeper-server/internal/catalog"
 	"bookkeeper-server/internal/storage"
 )
 
@@ -141,5 +144,56 @@ func TestIngestFileHandlerConsumesDroppedFile(t *testing.T) {
 	}
 	if cat.created != 1 {
 		t.Errorf("catalog created = %d, want 1", cat.created)
+	}
+}
+
+func TestIngestFileHandlerWarnsAndIngestsOnMetadataDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "library")
+	store, err := storage.NewLocalStore(libDir, filepath.Join(dir, "derived"))
+	if err != nil {
+		t.Fatalf("NewLocalStore(): %v", err)
+	}
+
+	cat := newMemCatalog()
+	// Seed an existing book with the same title/author as buildValidTestPDF, different bytes/SHA-256.
+	existing, _, err := cat.CreateBookFromIngest(context.Background(), catalog.IngestBookInput{
+		Title:            "Designing Data-Intensive Applications",
+		Authors:          []string{"Martin Kleppmann"},
+		SHA256:           "5555555555555555555555555555555555555555555555555555555555555555",
+		Format:           "pdf",
+		MimeType:         "application/pdf",
+		SizeBytes:        100,
+		OriginalFilename: "existing-ddia.pdf",
+		StorageKey:       "55/5555555555555555555555555555555555555555555555555555555555555555.pdf",
+	})
+	if err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	svc := NewService(store, cat).WithMetadataSearcher(nil, logger)
+	handler := NewIngestFileHandler(svc, logger)
+
+	droppedPath := filepath.Join(libDir, "ddia-copy.pdf")
+	if err := os.WriteFile(droppedPath, buildValidTestPDF(t), 0o640); err != nil {
+		t.Fatalf("write dropped pdf: %v", err)
+	}
+
+	raw, _ := json.Marshal(IngestFilePayload{Path: droppedPath})
+	if err := handler(context.Background(), raw); err != nil {
+		t.Fatalf("handler() error = %v", err)
+	}
+
+	if _, err := os.Stat(droppedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected dropped file to be removed after ingest, stat err = %v", err)
+	}
+	if cat.created != 2 {
+		t.Errorf("catalog created = %d, want 2 (watcher bypasses interactive prompt)", cat.created)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "potential metadata duplicate") || !strings.Contains(logged, existing.ID.String()) {
+		t.Errorf("expected warning log referencing existing book %s, got %q", existing.ID, logged)
 	}
 }

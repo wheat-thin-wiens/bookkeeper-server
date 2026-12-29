@@ -126,6 +126,13 @@ func (h *bookHandler) listBooks(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+type potentialDuplicateResponse struct {
+	Error             string                          `json:"error"`
+	Code              string                          `json:"code"`
+	Matches           []ingest.DuplicateMatch         `json:"matches"`
+	ExtractedMetadata ingest.ExtractedMetadataSummary `json:"extracted_metadata"`
+}
+
 func (h *bookHandler) uploadBook(c *gin.Context) {
 	fh, err := c.FormFile("file")
 	if err != nil {
@@ -142,20 +149,39 @@ func (h *bookHandler) uploadBook(c *gin.Context) {
 
 	highlightsOpt := strings.ToLower(strings.TrimSpace(c.PostForm("highlights")))
 
-	var res ingest.Result
-	if highlightsOpt == "reset" || highlightsOpt == "preserve" {
-		if optSvc, ok := h.ingest.(IngestWithOptionsService); ok {
-			res, err = optSvc.IngestWithOptions(c.Request.Context(), fh.Filename, f, ingest.IngestOptions{
-				StripPDFHighlights:    highlightsOpt == "reset",
-				PreservePDFHighlights: highlightsOpt == "preserve",
-			})
-		} else {
-			res, err = h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
+	var forceDuplicate bool
+	if forceRaw := strings.TrimSpace(c.PostForm("force")); forceRaw != "" {
+		parsed, parseErr := strconv.ParseBool(forceRaw)
+		if parseErr != nil {
+			writeError(c, http.StatusBadRequest, "invalid force parameter (expected boolean)")
+			return
 		}
+		forceDuplicate = parsed
+	}
+
+	opts := ingest.IngestOptions{
+		StripPDFHighlights:    highlightsOpt == "reset",
+		PreservePDFHighlights: highlightsOpt == "preserve",
+		ForceDuplicate:        forceDuplicate,
+	}
+
+	var res ingest.Result
+	if optSvc, ok := h.ingest.(IngestWithOptionsService); ok {
+		res, err = optSvc.IngestWithOptions(c.Request.Context(), fh.Filename, f, opts)
 	} else {
 		res, err = h.ingest.Ingest(c.Request.Context(), fh.Filename, f)
 	}
 	if err != nil {
+		var dupErr *ingest.PotentialDuplicateError
+		if errors.As(err, &dupErr) {
+			c.JSON(http.StatusConflict, potentialDuplicateResponse{
+				Error:             "potential duplicate book detected",
+				Code:              "potential_duplicate",
+				Matches:           dupErr.Matches,
+				ExtractedMetadata: dupErr.ExtractedMetadata,
+			})
+			return
+		}
 		writeDomainError(c, err)
 		return
 	}

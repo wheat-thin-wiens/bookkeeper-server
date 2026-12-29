@@ -155,6 +155,13 @@ type ListBooksResult struct {
 	Offset int32  `json:"offset"`
 }
 
+// CandidateBookQuery specifies normalized ISBNs and titles used to find potential duplicate books in the catalog.
+type CandidateBookQuery struct {
+	ISBN10s          []string
+	ISBN13s          []string
+	NormalizedTitles []string
+}
+
 // IngestBookInput contains extracted metadata and file info from ingest.
 type IngestBookInput struct {
 	Title            string

@@ -62,6 +62,7 @@ func (m *memCatalog) CreateBookFromIngest(_ context.Context, in catalog.IngestBo
 		Title:     in.Title,
 		SortTitle: catalog.SortTitle(in.Title),
 		Publisher: in.Publisher,
+		ISBN10:    in.ISBN10,
 		ISBN13:    in.ISBN13,
 		HasCover:  in.CoverPath != nil,
 		CoverPath: in.CoverPath,
@@ -93,6 +94,41 @@ func (m *memCatalog) ReplaceBookFileStorage(_ context.Context, bookID, fileID uu
 		}
 	}
 	return catalog.BookFile{}, catalog.ErrNotFound
+}
+
+func (m *memCatalog) FindCandidateBooks(_ context.Context, q catalog.CandidateBookQuery) ([]catalog.Book, error) {
+	seen := make(map[uuid.UUID]struct{})
+	var out []catalog.Book
+
+	for _, entry := range m.bySHA {
+		book := entry.book
+		if _, ok := seen[book.ID]; ok {
+			continue
+		}
+
+		matched := false
+		if isbn10 := normalizeISBNPtr(book.ISBN10, 10); isbn10 != "" && containsString(q.ISBN10s, isbn10) {
+			matched = true
+		}
+		if !matched {
+			if isbn13 := normalizeISBNPtr(book.ISBN13, 13); isbn13 != "" && containsString(q.ISBN13s, isbn13) {
+				matched = true
+			}
+		}
+		if !matched {
+			exact, base := normalizedBookTitleKeys(book)
+			if anyStringOverlap(exact, q.NormalizedTitles) || (base != "" && containsString(q.NormalizedTitles, base)) {
+				matched = true
+			}
+		}
+
+		if matched {
+			seen[book.ID] = struct{}{}
+			out = append(out, book)
+		}
+	}
+
+	return out, nil
 }
 
 func buildTestEPUB(t *testing.T) []byte {
